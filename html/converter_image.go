@@ -16,6 +16,9 @@ import (
 	"golang.org/x/net/html"
 )
 
+// ptPerPx converts a CSS pixel to points: 1px = 0.75pt.
+const ptPerPx = 0.75
+
 // convertImage handles <img> elements.
 func (c *converter) convertImage(n *html.Node, style computedStyle) []layout.Element {
 	src := getAttr(n, "src")
@@ -54,8 +57,9 @@ func (c *converter) convertImage(n *html.Node, style computedStyle) []layout.Ele
 	ie := layout.NewImageElement(img)
 
 	// Parse width/height from attributes or CSS.
-	w := parseAttrFloat(getAttr(n, "width"))
-	h := parseAttrFloat(getAttr(n, "height"))
+	// The width and height attributes are CSS pixels (HTML §4.8.4.3.1).
+	w := parseAttrFloat(getAttr(n, "width")) * ptPerPx
+	h := parseAttrFloat(getAttr(n, "height")) * ptPerPx
 	if style.Width != nil {
 		w = style.Width.toPoints(0, style.FontSize)
 	}
@@ -64,6 +68,11 @@ func (c *converter) convertImage(n *html.Node, style computedStyle) []layout.Ele
 	}
 	if w > 0 || h > 0 {
 		ie.SetSize(w, h)
+	} else if style.Width == nil && style.Height == nil && getAttr(n, "width") == "" && getAttr(n, "height") == "" {
+		// No size from attributes or CSS at all: the image takes its natural
+		// size (CSS Images 3 §5.2). A percentage or zero size keeps filling
+		// the width it is given.
+		ie.SetNaturalSize()
 	}
 	// CSS max-width / max-height / min-width / min-height apply to
 	// replaced elements like <img> per CSS 2.1 §10.7. Pre-fix the

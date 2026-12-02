@@ -1197,11 +1197,17 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 				hs, ok := item.element.(HeightSettable)
 				if ok && !hs.HasExplicitHeight() {
 					hs.ForceHeight(Pt(newH))
-					results[idx].plan = item.element.PlanLayout(LayoutArea{
-						Width:  results[idx].itemWidth,
-						Height: newH,
-					})
+					plan := item.element.PlanLayout(LayoutArea{Width: results[idx].itemWidth, Height: newH})
 					hs.ClearHeightUnit()
+					if plan.Status == LayoutFull {
+						results[idx].plan = plan
+					} else {
+						// Content the grown box cannot hold (a float that
+						// overhangs it) keeps its content-sized blocks and
+						// overflows the box, which still takes the grown
+						// height, so the items after it stay in place.
+						results[idx].plan.Consumed = newH
+					}
 				}
 			}
 		}

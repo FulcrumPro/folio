@@ -22,6 +22,23 @@ type ImageElement struct {
 	altText        string // alternative text for accessibility (PDF/UA)
 	objectFit      string // "contain", "cover", "fill", "none", "scale-down"
 	objectPosition string // e.g. "center", "top left"
+	// natural makes an image with no explicit size lay out at its natural
+	// size, one image pixel per CSS pixel (0.75pt), instead of filling the
+	// available width.
+	natural bool
+}
+
+// SetNaturalSize makes an image with no explicit size lay out at its natural
+// size, as a browser draws an <img> with no width or height, rather than at
+// the available width. max-*, min-* and the available width still clamp it.
+func (ie *ImageElement) SetNaturalSize() *ImageElement {
+	ie.natural = true
+	return ie
+}
+
+// naturalWidth is the image's width at one image pixel per CSS pixel.
+func (ie *ImageElement) naturalWidth() float64 {
+	return float64(ie.img.Width()) * 0.75
 }
 
 // NewImageElement creates a layout element from an Image.
@@ -187,8 +204,11 @@ func (ie *ImageElement) resolveSize(maxWidth float64) (float64, float64) {
 	}
 
 	if w == 0 && h == 0 {
-		// Scale to fit available width.
+		// Scale to fit available width, or take the natural size.
 		w = maxWidth
+		if ie.natural {
+			w = ie.naturalWidth()
+		}
 		h = w / ar
 	} else if w == 0 {
 		w = h * ar
@@ -277,6 +297,9 @@ func (ie *ImageElement) MaxWidth() float64 {
 			return 1
 		}
 		w = float64(ie.img.Width())
+		if ie.natural {
+			w = ie.naturalWidth()
+		}
 	}
 	ar := 1.0
 	if ie.img != nil && ie.img.AspectRatio() > 0 {

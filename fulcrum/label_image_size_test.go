@@ -3,7 +3,10 @@
 
 package fulcrum
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The tests in this file pin the v0.9.1-fulcrum.40 patch, found by printing a
 // customizable job label whose template shows a 200px QR code and a part
@@ -113,5 +116,78 @@ func TestGrownColumnItemKeepsFloatOverhang(t *testing.T) {
 	// The 4in label spans y = 720 down to 432; the footer is its last line.
 	if y := findTextY(pdf, "FOOTERROW"); y < 432 || y > 432+24 {
 		t.Errorf("FOOTERROW y=%.1f, want it along the bottom of the label (y 432..456)", y)
+	}
+}
+
+// TestPercentWidthImageFillsContainer is a control for the natural-size
+// default: an image sized by a percentage still fills that share of its
+// container, as in Chrome.
+func TestPercentWidthImageFillsContainer(t *testing.T) {
+	src := `<html><head><style>body{margin:0;padding:0}</style></head><body>
+		<div style="width:300pt"><img src="` + pngDataURI(100, 100) + `" style="width:100%"></div>
+	</body></html>`
+	pdf, err := renderHTMLToPDF(src)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	_, w, ok := largestImageXW(pdf)
+	if !ok {
+		t.Fatal("image not drawn")
+	}
+	if !near(w, 300) {
+		t.Errorf("image w=%.1f, want 300 (width:100%% of a 300pt box)", w)
+	}
+}
+
+// TestMaxWidthImageSharesFlexRow is a control for the natural-size default:
+// an image wider than its flex item, capped by max-width:100%, shrinks to the
+// item's share of the row instead of widening it.
+func TestMaxWidthImageSharesFlexRow(t *testing.T) {
+	src := `<html><head><style>body{margin:0;padding:0;font-size:10pt}</style></head><body>
+		<div style="display:flex;width:300pt">
+			<div style="flex:1"><img src="` + pngDataURI(800, 400) + `" style="max-width:100%"></div>
+			<div style="flex:1">SECONDITEM</div>
+		</div>
+	</body></html>`
+	pdf, err := renderHTMLToPDF(src)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	x, w, ok := largestImageXW(pdf)
+	if !ok {
+		t.Fatal("image not drawn")
+	}
+	if !near(x, containerLeft) || !near(w, 150) {
+		t.Errorf("image x=%.1f w=%.1f, want the first half of the row (x=%.0f w=150)", x, w, containerLeft)
+	}
+}
+
+// TestRightFloatMarginIsItsGap: a right float's margin-left is the gap
+// between it and the text beside it, as in Chrome. folio added its own 8pt
+// gap on top of the margin, so the label rows beside the QR code wrapped
+// early.
+func TestRightFloatMarginIsItsGap(t *testing.T) {
+	src := `<html><head><style>body{margin:0;padding:0;font-size:4pt}</style></head><body>
+		<div style="width:400pt">
+			<div style="float:right;margin-left:8px"><div style="margin-bottom:2pt"><img src="` + pngDataURI(100, 100) + `" style="width:100pt;height:100pt"></div></div>
+			<div>` + strings.Repeat("i ", 400) + `</div>
+		</div>
+	</body></html>`
+	pdf, err := renderHTMLToPDF(src)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	// The float's margin box spans 6pt of margin and the 100pt image.
+	floatLeft := containerRight - 106
+	floatBottom := contentTop - 102
+	widest := 0.0
+	for _, s := range pageSpans(t, pdf) {
+		if s.Y <= floatBottom || s.Text == "" {
+			continue
+		}
+		widest = max(widest, s.X+s.Width)
+	}
+	if widest > floatLeft+0.5 || widest < floatLeft-4 {
+		t.Errorf("text beside the float ends at x=%.1f, want it to fill up to the float's margin box at x=%.0f", widest, floatLeft)
 	}
 }

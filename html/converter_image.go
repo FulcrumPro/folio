@@ -66,16 +66,13 @@ func (c *converter) convertImage(n *html.Node, style computedStyle) []layout.Ele
 	if style.Height != nil {
 		h = style.Height.toPoints(0, style.FontSize)
 	}
-	// With no size from attributes or CSS, a raster image takes its natural
-	// size, one image pixel per CSS pixel (CSS Images 3 §5.2), rather than
-	// the width of its container. max-* and the container width still clamp
-	// it in layout.
-	if w == 0 && h == 0 {
-		w = float64(img.Width()) * ptPerPx
-		h = float64(img.Height()) * ptPerPx
-	}
 	if w > 0 || h > 0 {
 		ie.SetSize(w, h)
+	} else if style.Width == nil && style.Height == nil && getAttr(n, "width") == "" && getAttr(n, "height") == "" {
+		// No size from attributes or CSS at all: the image takes its natural
+		// size (CSS Images 3 §5.2). A percentage or zero size keeps filling
+		// the width it is given.
+		ie.SetNaturalSize()
 	}
 	// CSS max-width / max-height / min-width / min-height apply to
 	// replaced elements like <img> per CSS 2.1 §10.7. Pre-fix the

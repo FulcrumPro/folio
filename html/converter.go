@@ -1888,9 +1888,16 @@ func (c *converter) convertElement(n *html.Node, parentStyle computedStyle) []la
 		if style.Float == "right" {
 			side = layout.FloatRight
 		}
+		// A right float's margin-left is carried by its box and already
+		// separates it from the text, so the float adds no gap of its own.
+		gapFromMargin := side == layout.FloatRight && style.MarginLeftAt(c.containerWidth) > 0
 		var floated []layout.Element
 		for _, e := range elems {
-			floated = append(floated, layout.NewFloat(side, e))
+			f := layout.NewFloat(side, e)
+			if gapFromMargin {
+				f.SetMargin(0)
+			}
+			floated = append(floated, f)
 		}
 		elems = floated
 	}

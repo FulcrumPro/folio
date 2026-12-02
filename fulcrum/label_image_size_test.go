@@ -97,7 +97,7 @@ func TestGrownColumnItemKeepsFloatOverhang(t *testing.T) {
 			<div class="label-body"><div class="details">
 				<div class="right">
 					<div><img src="` + pngDataURI(100, 100) + `" style="width:150pt;height:150pt"></div>
-					<div><img src="` + pngDataURI(100, 100) + `" style="width:110pt;height:110pt"></div>
+					<div><img src="` + pngDataURI(100, 100) + `" style="width:120pt;height:120pt"></div>
 				</div>
 				<div style="font-size:16pt">BODYROW</div>
 				<div style="font-size:16pt">second</div>

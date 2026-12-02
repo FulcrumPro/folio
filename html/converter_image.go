@@ -16,6 +16,9 @@ import (
 	"golang.org/x/net/html"
 )
 
+// ptPerPx converts a CSS pixel to points: 1px = 0.75pt.
+const ptPerPx = 0.75
+
 // convertImage handles <img> elements.
 func (c *converter) convertImage(n *html.Node, style computedStyle) []layout.Element {
 	src := getAttr(n, "src")
@@ -54,13 +57,22 @@ func (c *converter) convertImage(n *html.Node, style computedStyle) []layout.Ele
 	ie := layout.NewImageElement(img)
 
 	// Parse width/height from attributes or CSS.
-	w := parseAttrFloat(getAttr(n, "width"))
-	h := parseAttrFloat(getAttr(n, "height"))
+	// The width and height attributes are CSS pixels (HTML §4.8.4.3.1).
+	w := parseAttrFloat(getAttr(n, "width")) * ptPerPx
+	h := parseAttrFloat(getAttr(n, "height")) * ptPerPx
 	if style.Width != nil {
 		w = style.Width.toPoints(0, style.FontSize)
 	}
 	if style.Height != nil {
 		h = style.Height.toPoints(0, style.FontSize)
+	}
+	// With no size from attributes or CSS, a raster image takes its natural
+	// size, one image pixel per CSS pixel (CSS Images 3 §5.2), rather than
+	// the width of its container. max-* and the container width still clamp
+	// it in layout.
+	if w == 0 && h == 0 {
+		w = float64(img.Width()) * ptPerPx
+		h = float64(img.Height()) * ptPerPx
 	}
 	if w > 0 || h > 0 {
 		ie.SetSize(w, h)

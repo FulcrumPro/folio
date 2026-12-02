@@ -118,12 +118,15 @@ func (f *Float) contentArea(area LayoutArea) LayoutArea {
 	if !ok || !d.hasAutoWidth() || !measurableTree(d) {
 		return area
 	}
-	avail := area.Width - f.margin
+	// MinWidth and MaxWidth measure the border box, but an auto-width Div
+	// takes its margin-left out of the width it is given, so the margin is
+	// added back outside the fitted box.
+	avail := area.Width - f.margin - d.marginLeft
 	fit := min(max(d.MinWidth(), avail), d.MaxWidth())
 	if fit <= d.padding.Left+d.padding.Right || fit >= avail {
 		return area
 	}
-	area.Width = fit
+	area.Width = fit + d.marginLeft
 	return area
 }
 

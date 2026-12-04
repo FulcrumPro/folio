@@ -9,6 +9,35 @@ import "github.com/carlos7ags/folio/content"
 type LayoutArea struct {
 	Width  float64 // available width in PDF points
 	Height float64 // remaining height on the current page
+
+	// Force is set when nothing is placed above the element on its page, so
+	// moving it to the next page would not give it more room. An element
+	// that would return LayoutNothing then places what it can (a table its
+	// first row, a block its first child) and lets the rest overflow.
+	Force bool
+}
+
+// explicitHeightOverflows reports whether elem is a box with its own CSS
+// height, laid out in full by plan, that is drawn below the room left on the
+// page. Such a box keeps its height wherever it goes, so it moves to the next
+// page rather than being drawn past the page foot with the blocks after it
+// pushed off the page.
+func explicitHeightOverflows(elem Element, plan LayoutPlan, room float64) bool {
+	hs, ok := elem.(HeightSettable)
+	if !ok || !hs.HasExplicitHeight() || plan.Status != LayoutFull {
+		return false
+	}
+	bottom := 0.0
+	for _, b := range plan.Blocks {
+		bottom = max(bottom, b.Y+b.Height)
+	}
+	return bottom > room+0.01
+}
+
+// splitsKeptTogether reports whether plan splits a break-inside: avoid box.
+func splitsKeptTogether(elem Element, plan LayoutPlan) bool {
+	kt, ok := elem.(interface{ KeepTogether() bool })
+	return ok && kt.KeepTogether() && plan.Status == LayoutPartial
 }
 
 // LayoutStatus indicates how much of an element fit in the available area.

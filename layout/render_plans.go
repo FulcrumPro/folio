@@ -179,6 +179,12 @@ func (r *Renderer) renderWithPlans() []PageResult {
 		}
 
 		plan := elem.PlanLayout(area)
+		if plan.Status == LayoutNothing && atPageTop {
+			area.Force = true
+			if forced := elem.PlanLayout(area); forced.Status != LayoutNothing {
+				plan = forced
+			}
+		}
 
 		// Check if this element is a float.
 		isFloat := false
@@ -202,6 +208,12 @@ func (r *Renderer) renderWithPlans() []PageResult {
 
 		switch plan.Status {
 		case LayoutFull:
+			if !atPageTop && !isFloat && explicitHeightOverflows(elem, plan, remainingHeight) {
+				startNewPage()
+				floats = nil
+				queue = append([]Element{elem}, queue...)
+				continue
+			}
 			if atPageTop {
 				stripLeadingOffset(&plan)
 			}

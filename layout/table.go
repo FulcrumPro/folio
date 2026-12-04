@@ -1028,9 +1028,16 @@ func (t *Table) PlanLayout(area LayoutArea) LayoutPlan {
 		if needsFooter {
 			reserveH = footerHeight
 		}
-		if curY+gr.height+reserveH > area.Height && area.Height > 0 && i > headerRowCount {
-			splitIdx = i
-			break
+		if curY+gr.height+reserveH > area.Height && area.Height > 0 {
+			if i > headerRowCount {
+				splitIdx = i
+				break
+			}
+			// The header and first body row do not fit: move the table to
+			// the next page, unless it is already first on its page.
+			if i < bodyEnd && !area.Force {
+				return LayoutPlan{Status: LayoutNothing}
+			}
 		}
 
 		capturedGrid := grid

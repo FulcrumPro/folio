@@ -602,19 +602,26 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 		// Element items: lay the element out in the content column and
 		// align the marker to the first text line of the element.
 		if item.element != nil {
-			elemBlocks, consumed, status, elemOverflow := l.planElementItem(item, i, area, totalIndent, itemWidth, curY)
+			itemArea := LayoutArea{Width: area.Width, Height: area.Height, Force: area.Force && len(blocks) == 0}
+			elemBlocks, consumed, status, elemOverflow := l.planElementItem(item, i, itemArea, totalIndent, itemWidth, curY)
 
 			// The element could not place anything in the remaining area.
 			// If other content already sits on this page, defer the whole
-			// item (and the rest of the list) to the next page. Otherwise we
-			// are at the top of an empty area: fall through to place whatever
-			// the element can produce (LayoutNothing yields no blocks) so we
-			// never loop forever on a too-tall first item.
-			if status == LayoutNothing && len(blocks) > 0 {
-				return LayoutPlan{
-					Status: LayoutPartial, Consumed: curY,
-					Blocks: wrapListBlocks(blocks, area.Width, curY), Overflow: l.overflowFrom(i),
+			// item (and the rest of the list) to the next page. If nothing
+			// does, the whole list moves to the next page; when the list is
+			// already first on its page, no page has more room, so the item
+			// is drawn whole, past the page foot.
+			if status == LayoutNothing {
+				if len(blocks) > 0 {
+					return LayoutPlan{
+						Status: LayoutPartial, Consumed: curY,
+						Blocks: wrapListBlocks(blocks, area.Width, curY), Overflow: l.overflowFrom(i),
+					}
 				}
+				if !area.Force {
+					return LayoutPlan{Status: LayoutNothing}
+				}
+				elemBlocks, consumed, status, elemOverflow = l.planElementItem(item, i, LayoutArea{Width: area.Width, Height: curY + 1e9}, totalIndent, itemWidth, curY)
 			}
 
 			// The element partially fit: emit the part that fit (marker on
@@ -877,7 +884,7 @@ func (l *List) cloneWithItems(items []listItem) *List {
 // the height consumed, and the element's own LayoutPlan status and overflow so
 // the caller can split the item across pages.
 func (l *List) planElementItem(item listItem, index int, area LayoutArea, totalIndent, itemWidth, curY float64) (blocks []PlacedBlock, consumed float64, status LayoutStatus, overflow Element) {
-	plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: area.Height - curY})
+	plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: area.Height - curY, Force: area.Force})
 	if plan.Status == LayoutNothing {
 		return nil, 0, LayoutNothing, nil
 	}

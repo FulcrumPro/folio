@@ -175,3 +175,29 @@ func TestTableFirstRowTallerThanPageStillSplitsTheRest(t *testing.T) {
 		})
 	}
 }
+
+// TestListItemThatDoesNotFitMoves: a list item whose block content does not
+// fit at the foot of a page (a table's first row, a box with an explicit
+// height, a break-inside: avoid block) moves to the next page with its list.
+// A list item whose content is taller than a whole page is still drawn.
+func TestListItemThatDoesNotFitMoves(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, item string
+		markers            []string
+	}{
+		{"table at the foot", filler(30), `<table><thead><tr><th>H</th></tr></thead><tbody><tr><td>itemrow1<br>r2<br>r3<br>r4<br>itemrow5</td></tr></tbody></table>`, []string{"itemrow1", "itemrow5"}},
+		{"fixed height at the foot", filler(30), `<div style="height:100pt;border:1px solid black">fixeditem</div>`, []string{"fixeditem"}},
+		{"kept together at the foot", filler(30), `<div style="break-inside:avoid"><div>keptfirst</div><div>k2</div><div>k3</div><div>k4</div><div>k5</div><div>keptlast</div></div>`, []string{"keptfirst", "keptlast"}},
+		{"table row taller than a page", "", `<table><tbody><tr><td>giantrow<div style="height:800pt"></div></td></tr><tr><td>laterrow</td></tr></tbody></table>`, []string{"giantrow", "laterrow"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := `<html><head><style>` + pageFootCSS + `</style></head><body>` + tc.before +
+				`<ul><li>` + tc.item + `</li></ul><div>endmarker</div></body></html>`
+			pdf, err := renderHTMLToPDF(src)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			requirePrintedOnce(t, pdf, append(tc.markers, "endmarker")...)
+		})
+	}
+}

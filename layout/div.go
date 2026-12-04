@@ -734,12 +734,23 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 			}
 		}
 		left, right := floats.intrusion(curY)
-		plan := elem.PlanLayout(LayoutArea{Width: max(innerWidth-left-right, 0), Height: remaining})
+		// The first child of a box that is first on its page is first on
+		// the page too.
+		force := area.Force && len(fittedBlocks) == 0
+		plan := elem.PlanLayout(LayoutArea{Width: max(innerWidth-left-right, 0), Height: remaining, Force: force})
 		if (left > 0 || right > 0) && planWidth(plan) > innerWidth-left-right+0.01 {
 			// A box too wide for the space beside the floats (an explicit
 			// width) keeps its own place, as before floats narrowed siblings.
 			left = 0
-			plan = elem.PlanLayout(LayoutArea{Width: innerWidth, Height: remaining})
+			plan = elem.PlanLayout(LayoutArea{Width: innerWidth, Height: remaining, Force: force})
+		}
+		// A child box with an explicit height that does not fit, or a
+		// break-inside: avoid child that would split, moves to the next
+		// page with the children after it, as the renderer moves such a
+		// box at the top level. Inside a box of explicit height the room is
+		// the box's own, and a child taller than it overflows it instead.
+		if d.heightUnit == nil && !force && (explicitHeightOverflows(elem, plan, remaining) || splitsKeptTogether(elem, plan)) {
+			plan = LayoutPlan{Status: LayoutNothing}
 		}
 		floats.add(plan.Blocks, curY)
 
@@ -759,6 +770,9 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 				block.Y += curY
 				fittedBlocks = append(fittedBlocks, block)
 			}
+			// The box on this page holds the part that fitted, so its
+			// background, border and overflow clip cover that part.
+			curY += plan.Consumed
 			allFit = false
 			overflowStartIdx = idx
 			if plan.Overflow != nil {
@@ -966,13 +980,16 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 
 	// Create overflow Div with remaining children.
 	overflowDiv := &Div{
-		elements:    overflowElements,
-		padding:     d.padding,
-		borders:     d.borders,
-		background:  d.background,
-		bgImage:     d.bgImage,
-		spaceAfter:  d.spaceAfter,
-		shrinkToFit: d.shrinkToFit,
+		elements:        overflowElements,
+		padding:         d.padding,
+		borders:         d.borders,
+		background:      d.background,
+		bgImage:         d.bgImage,
+		spaceAfter:      d.spaceAfter,
+		shrinkToFit:     d.shrinkToFit,
+		borderRadius:    d.borderRadius,
+		borderRadiusPct: d.borderRadiusPct,
+		overflow:        d.overflow,
 	}
 	return LayoutPlan{
 		Status: LayoutPartial, Consumed: consumed, Blocks: blocks, Overflow: overflowDiv,

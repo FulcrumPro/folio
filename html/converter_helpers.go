@@ -359,6 +359,34 @@ func processWhitespace(s, whiteSpace string) string {
 	}
 }
 
+// collapsePreLineInline applies white-space: pre-line to a text node that sits
+// among inline siblings. Like processWhitespace it collapses runs of spaces and
+// tabs and drops the spaces next to a line break, but it keeps the line breaks
+// and the single space at either end of the node: they separate this text from
+// the inline element beside it ("see\n<a>…</a>", "with a <a>link</a>").
+func collapsePreLineInline(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		collapsed := strings.Join(strings.Fields(line), " ")
+		if collapsed != "" {
+			if i == 0 && isCollapsibleSpace(line[0]) {
+				collapsed = " " + collapsed
+			}
+			if i == len(lines)-1 && isCollapsibleSpace(line[len(line)-1]) {
+				collapsed += " "
+			}
+		} else if len(lines) == 1 && line != "" {
+			collapsed = " "
+		}
+		lines[i] = collapsed
+	}
+	return strings.Join(lines, "\n")
+}
+
+func isCollapsibleSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\f'
+}
+
 // textContent returns the concatenated text of all descendant text nodes.
 func textContent(n *html.Node) string {
 	if n.Type == html.TextNode {

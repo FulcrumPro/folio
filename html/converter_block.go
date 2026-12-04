@@ -165,7 +165,10 @@ func (c *converter) convertBlock(n *html.Node, style computedStyle) []layout.Ele
 	hasTransform := style.Transform != "" && strings.ToLower(strings.TrimSpace(style.Transform)) != "none"
 	hasBgImage := style.BackgroundImage != ""
 	hasClear := style.Clear != "" && style.Clear != "none"
-	if !style.hasPadding() && !style.hasBorder() && !style.hasMargin() && style.BackgroundColor == nil && !hasWidthConstraints && !hasHeightConstraints && !hasVisualEffects && !hasBoxShadow && !hasOutline && !hasTransform && !hasBgImage && !hasClear {
+	// A break-inside: avoid block keeps its Div so its children move to the
+	// next page together.
+	keepTogether := style.PageBreakInside == "avoid"
+	if !style.hasPadding() && !style.hasBorder() && !style.hasMargin() && style.BackgroundColor == nil && !hasWidthConstraints && !hasHeightConstraints && !hasVisualEffects && !hasBoxShadow && !hasOutline && !hasTransform && !hasBgImage && !hasClear && !keepTogether {
 		return children
 	}
 

@@ -381,6 +381,9 @@ func (p *Paragraph) Layout(maxWidth float64) []Line {
 			}
 			nextLineBreak = false
 		}
+		// A line break that ends this run ("see\n" before a link)
+		// starts the next run's first word on a new line.
+		nextLineBreakFromBr = nextLineBreak
 		if run.FontSize > maxFontSize {
 			maxFontSize = run.FontSize
 		}
@@ -1640,6 +1643,9 @@ func (p *Paragraph) measureWords(maxWidth float64) ([]Word, float64) {
 			}
 			nextLineBreak = false
 		}
+		// A line break that ends this run ("see\n" before a link)
+		// starts the next run's first word on a new line.
+		nextLineBreakFromBr = nextLineBreak
 		if run.FontSize > maxFontSize {
 			maxFontSize = run.FontSize
 		}

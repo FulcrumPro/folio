@@ -301,9 +301,12 @@ func (c *converter) collectRunsFromNode(child *html.Node, parentStyle computedSt
 		// leading/trailing spaces per CSS Text Module Level 3 §4.1.1.
 		// Block-level contexts use processWhitespace which strips them.
 		var text string
-		if parentStyle.WhiteSpace == "pre" || parentStyle.WhiteSpace == "pre-wrap" || parentStyle.WhiteSpace == "pre-line" {
+		switch parentStyle.WhiteSpace {
+		case "pre", "pre-wrap":
 			text = processWhitespace(child.Data, parentStyle.WhiteSpace)
-		} else {
+		case "pre-line":
+			text = collapsePreLineInline(child.Data)
+		default:
 			text = collapseWhitespaceInline(child.Data)
 		}
 		if text == "" {

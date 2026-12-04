@@ -415,12 +415,32 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 		// First pass: lay out each item to determine content height.
 		itemPlans := make([]LayoutPlan, len(line.items))
 		lineHeight := 0.0
+		force := area.Force && fittedLineCount == 0
+		itemDidNotFit := false
 		for j, item := range line.items {
-			plan := item.element.PlanLayout(LayoutArea{Width: resolvedWidths[j], Height: remainingCross})
+			plan := item.element.PlanLayout(LayoutArea{Width: resolvedWidths[j], Height: remainingCross, Force: force})
+			if plan.Status == LayoutNothing {
+				if force {
+					// First on its page, so no page has more room: draw
+					// the item whole, past the page foot.
+					plan = item.element.PlanLayout(LayoutArea{Width: resolvedWidths[j], Height: 1e9})
+				} else {
+					itemDidNotFit = true
+				}
+			}
 			itemPlans[j] = plan
 			if plan.Consumed > lineHeight {
 				lineHeight = plan.Consumed
 			}
+		}
+		// Not even the start of an item fits: this line, and the flex when
+		// it is the first line, moves to the next page.
+		if itemDidNotFit {
+			if fittedLineCount == 0 {
+				return LayoutPlan{Status: LayoutNothing}
+			}
+			allFit = false
+			break
 		}
 
 		// Cross-axis stretch (W3C Flexbox §9.4):
@@ -516,15 +536,8 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 			// child — e.g. the v3 totals summary, where some rows fit and the
 			// rest overflow) means this flex did not fully fit and must relocate
 			// so the remainder is not dropped (handled at the return below).
-			//
-			// Only LayoutPartial counts. An item that did not fit at all
-			// (LayoutNothing) keeps the prior behavior: its (empty) blocks are
-			// placed and the line is force-rendered in place. Those are atomic
-			// elements that cannot fragment — a small SVG icon, or a fixed-size
-			// box taller than the remaining space (common in fixed-size labels).
-			// Relocating on their account blanked the whole label: the icon
-			// never fits the tiny page, so the flex relocated forever / force-
-			// rendered empty.
+			// An item that did not fit at all moved the flex above, or, first
+			// on its page, was drawn whole.
 			if itemPlans[j].Status == LayoutPartial {
 				itemOverflowed = true
 			}
@@ -564,9 +577,7 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 	// dropped) or, when it is already alone at the top of a page and still does
 	// not fit, force-render it (Height 1e9). Force-render terminates the case
 	// where the content is taller than a full page (it renders, overflowing,
-	// rather than relocating forever). Only LayoutPartial reaches here; an
-	// item that did not fit at all (LayoutNothing — an atomic icon/box) was
-	// force-rendered in place above and never sets itemOverflowed.
+	// rather than relocating forever).
 	if itemOverflowed {
 		return LayoutPlan{Status: LayoutNothing}
 	}
@@ -1108,7 +1119,7 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 			itemWidth -= item.marginLeft + item.marginRight // subtracting negatives = adding
 		}
 
-		plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: remaining})
+		plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: remaining, Force: area.Force && fittedCount == 0})
 		if spill > 0 && plan.Status != LayoutFull {
 			plan = item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: max(remaining, 0) + spill})
 		}

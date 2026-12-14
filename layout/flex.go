@@ -380,6 +380,12 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 	// Step 2: Partition into flex lines.
 	lines := f.partitionRowLines(basisWidths, innerWidth)
 
+	if area.Fragment && len(lines) == 1 && f.heightUnit == nil {
+		if plan, ok := f.planRowFragment(area, lines[0], innerWidth, innerHeight); ok {
+			return plan
+		}
+	}
+
 	// Determine definite cross-size (when container has explicit height or
 	// is constrained by a parent wrapper with explicit height).
 	definiteCrossSize := 0.0
@@ -457,28 +463,7 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 
 		// Second pass: re-layout stretch items to match line cross-size.
 		for j, item := range line.items {
-			if itemPlans[j].Consumed >= lineCrossSize-0.01 {
-				continue // already at or above line height
-			}
-			align := f.alignItems
-			if item.alignSelf != nil {
-				align = *item.alignSelf
-			}
-			if align != CrossAlignStretch {
-				continue
-			}
-			hs, ok := item.element.(HeightSettable)
-			if !ok || hs.HasExplicitHeight() {
-				continue
-			}
-			// Force the cross-size as an absolute height, re-layout,
-			// then clear so the element reverts to content-based sizing.
-			hs.ForceHeight(Pt(lineCrossSize))
-			itemPlans[j] = item.element.PlanLayout(LayoutArea{
-				Width:  resolvedWidths[j],
-				Height: lineCrossSize,
-			})
-			hs.ClearHeightUnit()
+			itemPlans[j] = f.stretchedItemPlan(item, resolvedWidths[j], lineCrossSize, itemPlans[j])
 		}
 
 		// Check if this line fits.
@@ -487,38 +472,7 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 			break
 		}
 
-		// Position items with justify-content and align-items. Distribution
-		// works on each item's OUTER width (content + horizontal margins) so
-		// margins occupy space between items; each item is then shifted right
-		// by its own margin-left within its slot.
-		outerWidths := make([]float64, len(line.items))
-		for j, item := range line.items {
-			outerWidths[j] = resolvedWidths[j] + item.marginLeft + item.marginRight
-		}
-		xOffsets := f.computeJustifyOffsets(outerWidths, innerWidth)
-
-		// margin-left: auto — absorb remaining space before this item,
-		// pushing it (and all subsequent items) to the right.
-		for j, item := range line.items {
-			if item.marginLeftAuto {
-				// Calculate used space up to this item.
-				usedBefore := xOffsets[j]
-				usedAfter := 0.0
-				for k := j; k < len(line.items); k++ {
-					usedAfter += outerWidths[k]
-					if k > j {
-						usedAfter += f.columnGap
-					}
-				}
-				autoSpace := innerWidth - usedBefore - usedAfter
-				if autoSpace > 0 {
-					for k := j; k < len(line.items); k++ {
-						xOffsets[k] += autoSpace
-					}
-				}
-				break // only one auto margin per line
-			}
-		}
+		xOffsets := f.rowItemOffsets(line, resolvedWidths, innerWidth)
 
 		lineChildStart = append(lineChildStart, len(allChildren))
 		lineYPositions = append(lineYPositions, curY)
@@ -587,6 +541,152 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 	return LayoutPlan{Status: LayoutPartial, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}, Overflow: f.overflowFrom(fittedLineCount, lines)}
+}
+
+// planRowFragment lays out a one-line row flex whose caller continues it on
+// the next page (LayoutArea.Fragment). Each item places what fits in the room
+// left, and the overflow flex holds the rest of each item at the width and
+// position it has here, with an empty box for an item that finished. An item
+// that cannot start in the room left (an image, a box too tall to split)
+// continues whole, unless the flex is first on its page (Force), where it is
+// drawn whole. ok is false when no item splits; the flex is then laid out
+// whole, as without Fragment.
+func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, innerHeight float64) (LayoutPlan, bool) {
+	widths := f.resolveGrowShrink(line, innerWidth)
+	plans := make([]LayoutPlan, len(line.items))
+	placed := make([]bool, len(line.items))
+	rest := make([]Element, len(line.items))
+	split := false
+	for j, item := range line.items {
+		plan := item.element.PlanLayout(LayoutArea{Width: widths[j], Height: innerHeight, Force: area.Force, Fragment: true})
+		if area.Force && plan.Status == LayoutNothing {
+			// First on its page, so no page has more room: draw the item
+			// whole, past the page foot.
+			plan = item.element.PlanLayout(LayoutArea{Width: widths[j], Height: 1e9})
+		}
+		switch {
+		case plan.Status == LayoutNothing, !area.Force && plan.Consumed > innerHeight+0.01:
+			rest[j] = item.element
+		case plan.Status == LayoutPartial:
+			plans[j], placed[j], split = plan, true, true
+			rest[j] = plan.Overflow
+		default:
+			plans[j], placed[j] = plan, true
+		}
+	}
+	if !split {
+		return LayoutPlan{}, false
+	}
+
+	lineH := 0.0
+	for j, plan := range plans {
+		if placed[j] {
+			lineH = max(lineH, plan.Consumed)
+		}
+	}
+	xOffsets := f.rowItemOffsets(line, widths, innerWidth)
+	var children []PlacedBlock
+	for j, item := range line.items {
+		if !placed[j] {
+			continue
+		}
+		plan := plans[j]
+		if plan.Status == LayoutFull {
+			plan = f.stretchedItemPlan(item, widths[j], lineH, plan)
+		}
+		yOffset := f.computeAlignOffset(item, lineH, plan.Consumed)
+		for _, block := range plan.Blocks {
+			b := block
+			b.X += f.padding.Left + xOffsets[j] + item.marginLeft
+			b.Y += f.padding.Top + yOffset
+			children = append(children, b)
+		}
+	}
+	totalH := f.padding.Top + lineH + f.padding.Bottom
+	consumed := f.spaceBefore + totalH + f.spaceAfter
+
+	items := make([]*FlexItem, len(line.items))
+	for j, item := range line.items {
+		elem := rest[j]
+		if elem == nil {
+			elem = NewDiv()
+		}
+		items[j] = &FlexItem{
+			element:        elem,
+			basis:          widths[j],
+			alignSelf:      item.alignSelf,
+			marginLeftAuto: item.marginLeftAuto,
+			marginLeft:     item.marginLeft,
+			marginRight:    item.marginRight,
+		}
+	}
+	return LayoutPlan{
+		Status:   LayoutPartial,
+		Consumed: consumed,
+		Blocks:   []PlacedBlock{f.makeContainerBlock(children, totalH, area.Width)},
+		Overflow: f.overflowWithItems(items),
+	}, true
+}
+
+// stretchedItemPlan returns the plan of a row item grown to the line's cross
+// size under align-items: stretch, or plan when the item is not stretched.
+func (f *Flex) stretchedItemPlan(item *FlexItem, width, crossSize float64, plan LayoutPlan) LayoutPlan {
+	if plan.Consumed >= crossSize-0.01 {
+		return plan // already at or above line height
+	}
+	align := f.alignItems
+	if item.alignSelf != nil {
+		align = *item.alignSelf
+	}
+	if align != CrossAlignStretch {
+		return plan
+	}
+	hs, ok := item.element.(HeightSettable)
+	if !ok || hs.HasExplicitHeight() {
+		return plan
+	}
+	// Force the cross-size as an absolute height, re-layout, then clear so
+	// the element reverts to content-based sizing.
+	hs.ForceHeight(Pt(crossSize))
+	plan = item.element.PlanLayout(LayoutArea{Width: width, Height: crossSize})
+	hs.ClearHeightUnit()
+	return plan
+}
+
+// rowItemOffsets returns each row item's offset from the content box's left
+// edge under justify-content. Distribution works on each item's OUTER width
+// (content + horizontal margins) so margins occupy space between items; each
+// item is then shifted right by its own margin-left within its slot.
+func (f *Flex) rowItemOffsets(line flexLine, widths []float64, innerWidth float64) []float64 {
+	outerWidths := make([]float64, len(line.items))
+	for j, item := range line.items {
+		outerWidths[j] = widths[j] + item.marginLeft + item.marginRight
+	}
+	xOffsets := f.computeJustifyOffsets(outerWidths, innerWidth)
+
+	// margin-left: auto — absorb remaining space before this item,
+	// pushing it (and all subsequent items) to the right.
+	for j, item := range line.items {
+		if item.marginLeftAuto {
+			// Calculate used space up to this item.
+			usedBefore := xOffsets[j]
+			usedAfter := 0.0
+			for k := j; k < len(line.items); k++ {
+				usedAfter += outerWidths[k]
+				if k > j {
+					usedAfter += f.columnGap
+				}
+			}
+			autoSpace := innerWidth - usedBefore - usedAfter
+			if autoSpace > 0 {
+				for k := j; k < len(line.items); k++ {
+					xOffsets[k] += autoSpace
+				}
+			}
+			break // only one auto margin per line
+		}
+	}
+	return xOffsets
 }
 
 // effectiveBasis returns the resolved flex-basis for an item.
@@ -1119,7 +1219,7 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 			itemWidth -= item.marginLeft + item.marginRight // subtracting negatives = adding
 		}
 
-		plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: remaining, Force: area.Force && fittedCount == 0})
+		plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: remaining, Force: area.Force && fittedCount == 0, Fragment: area.Fragment})
 		if spill > 0 && plan.Status != LayoutFull {
 			plan = item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: max(remaining, 0) + spill})
 		}

@@ -15,6 +15,12 @@ type LayoutArea struct {
 	// that would return LayoutNothing then places what it can (a table its
 	// first row, a block its first child) and lets the rest overflow.
 	Force bool
+
+	// Fragment is set when the caller continues each part of the element
+	// that did not fit in place on the next page (a grid row split inside
+	// its cells), so a row flex may split its items instead of moving whole.
+	// A box passes it to its children.
+	Fragment bool
 }
 
 // explicitHeightOverflows reports whether elem is a box with its own CSS

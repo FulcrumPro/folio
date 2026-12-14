@@ -40,6 +40,20 @@ func explicitHeightOverflows(elem Element, plan LayoutPlan, room float64) bool {
 	return bottom > room+0.01
 }
 
+// emptyBox returns an element that draws elem's box with none of its content,
+// for a stretched grid cell or flex item whose content finished on this page
+// while its row continues on the next. Only a Div or a Flex draws a box of
+// its own; for any other element it returns nil.
+func emptyBox(elem Element) Element {
+	switch e := elem.(type) {
+	case *Div:
+		return e.emptyContinuation()
+	case *Flex:
+		return e.emptyContinuation()
+	}
+	return nil
+}
+
 // splitsKeptTogether reports whether plan splits a break-inside: avoid box.
 func splitsKeptTogether(elem Element, plan LayoutPlan) bool {
 	kt, ok := elem.(interface{ KeepTogether() bool })

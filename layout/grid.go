@@ -548,18 +548,26 @@ func (g *Grid) positionCells(cells []cssGridCell, cellPlans []LayoutPlan, colX, 
 // shorter than its cell is stretched; its forced height is cleared afterwards
 // so it reverts to content sizing for any later (re)layout.
 func (g *Grid) stretchedCellPlan(cell cssGridCell, plan LayoutPlan, h float64, colWidths []float64) LayoutPlan {
-	if g.alignItems != CrossAlignStretch || plan.Consumed >= h-0.01 {
-		return plan
-	}
-	hs, ok := g.children[cell.childIdx].(HeightSettable)
-	if !ok || hs.HasExplicitHeight() {
+	if plan.Consumed >= h-0.01 || !g.stretches(cell) {
 		return plan
 	}
 	layoutWidth := g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths))
+	hs := g.children[cell.childIdx].(HeightSettable)
 	hs.ForceHeight(Pt(h))
 	plan = g.children[cell.childIdx].PlanLayout(LayoutArea{Width: layoutWidth, Height: h})
 	hs.ClearHeightUnit()
 	return plan
+}
+
+// stretches reports whether a cell's element grows to its cell height: the
+// grid aligns items stretch and the element is height-settable with no
+// explicit height.
+func (g *Grid) stretches(cell cssGridCell) bool {
+	if g.alignItems != CrossAlignStretch {
+		return false
+	}
+	hs, ok := g.children[cell.childIdx].(HeightSettable)
+	return ok && !hs.HasExplicitHeight()
 }
 
 // computeItemAlignOffset computes alignment offset for an item within its cell.
@@ -836,12 +844,15 @@ func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 
 // splitRow splits row r inside its cells. Each cell places what fits in the
 // room left below the rows above it; the rest of each cell continues in the
-// same columns as the first row of the overflow grid, and a cell that
-// finished is empty there. A cell whose content cannot start in the room
-// (an image, a box too tall to split, a first line taller than the room)
-// continues whole, unless the row is first on its page (Force), where no page
-// has more room and the cell is drawn whole, past the page foot. Every split
-// places part of at least one cell, so the continuation is always shorter.
+// same columns as the first row of the overflow grid. A cell that finished
+// leaves its stretched box there, empty (see emptyBox), so the row's boxes
+// run on across the break; a cell that is not stretched, or whose element
+// draws no box of its own, leaves its column empty. A cell whose content
+// cannot start in the room (an image, a box too tall to split, a first line
+// taller than the room) continues whole, unless the row is first on its page
+// (Force), where no page has more room and the cell is drawn whole, past the
+// page foot. Every split places part of at least one cell's content, so the
+// continuation always holds less content.
 // ok is false when the row does not split: when no cell places part of its
 // content, when a cell spans more than one row, when the grid has an explicit
 // height, or when the grid is break-inside: avoid (then only its first row
@@ -929,12 +940,18 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 	containerBlock := g.makeContainerBlock(g.positionCells(placedCells, placedPlans, colX, colWidths, rowY, heights), totalH, area.Width)
 
 	overflowGrid := g.continuation()
+	rowContinues := len(rest) > 0
 	for i, cell := range cells {
 		switch {
 		case cell.rowStart > r:
 			overflowGrid.addContinued(g.children[cell.childIdx], cell, r)
 		case rest[i] != nil:
 			overflowGrid.addContinued(rest[i], cell, r)
+		case rowContinues && cell.rowStart == r && g.stretches(cell):
+			// A finished cell's stretched box goes on with the row.
+			if box := emptyBox(g.children[cell.childIdx]); box != nil {
+				overflowGrid.addContinued(box, cell, r)
+			}
 		}
 	}
 	if len(overflowGrid.children) == 0 {

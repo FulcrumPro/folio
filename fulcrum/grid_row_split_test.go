@@ -5,6 +5,7 @@ package fulcrum
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,9 @@ const gridRowSplitCSS = `body{margin:0;padding:0;font-size:10pt}
 .item-details{width:100%;padding:5px}
 .item-title{font-weight:600;word-wrap:break-word}
 .item-description{white-space:pre-wrap;word-break:break-word}
-.no-break{page-break-inside:avoid;break-inside:avoid}`
+.no-break{page-break-inside:avoid;break-inside:avoid}
+.showjobs .v2-items-row{grid-template-columns:2.09% 55% 18% 11% 13.91%}
+.job.cell{text-align:left;padding:5px;border-radius:2px;overflow-wrap:break-word}`
 
 const gridRowSplitLabels = `<div class="v2-items-row label"><div class="order label-cell"></div><div class="product label-cell">PRODUCT</div><div class="qty label-cell">QTY</div><div class="unit label-cell">UNIT</div></div>`
 
@@ -127,8 +130,8 @@ func renderGridRowSplit(t *testing.T, src string) ([]byte, []printedLine) {
 func TestGridRowSplitsInsideALongLine(t *testing.T) {
 	desc := descLines("", 33)
 	pdf, lines := renderGridRowSplit(t, gridRowSplitDoc(400, `<div class="v2-items-grid">`+gridRowSplitLabels+lineItem("", "Z", "a", desc, "")+`</div>`))
-	requirePrintedOnce(t, pdf, append(desc, "titlea", "qtya", "unita", "endmarker")...)
-	requireOnPages(t, lines, onPage{"titlea", 1}, onPage{"qtya", 1}, onPage{"unita", 1}, onPage{desc[0], 1}, onPage{desc[32], 2})
+	requirePrintedOnce(t, pdf, append(desc, "Z", "titlea", "qtya", "unita", "endmarker")...)
+	requireOnPages(t, lines, onPage{"Z", 1}, onPage{"titlea", 1}, onPage{"qtya", 1}, onPage{"unita", 1}, onPage{desc[0], 1}, onPage{desc[32], 2})
 	requireReadingOrder(t, lines, append(desc, "endmarker")...)
 }
 
@@ -239,4 +242,72 @@ func TestGridRowSplitMovesKeptBlockWhole(t *testing.T) {
 	pdf, lines := renderGridRowSplit(t, gridRowSplitDoc(400, `<div class="v2-items-grid">`+gridRowSplitLabels+lineItem("", "Z", "a", desc, kept)+`</div>`))
 	requirePrintedOnce(t, pdf, append(desc, "titlea", "keptfirst", "keptlast", "endmarker")...)
 	requireOnPages(t, lines, onPage{"titlea", 1}, onPage{desc[0], 1}, onPage{"keptfirst", 2}, onPage{"keptlast", 2})
+}
+
+// TestGridRowSplitContinuesCellBoxes: when a jobs cell splits, the cells that
+// finished on the first page keep their boxes, empty, beside its rest on the
+// next page, as Chrome continues every stretched box of the row: the index
+// badge's grey strip prints on both pages, while its number, the title, qty
+// and unit print once, on the first. The jobs cell's rest keeps the cell's
+// left margin, so its text starts where it did on the first page.
+func TestGridRowSplitContinuesCellBoxes(t *testing.T) {
+	jobs := descLines("job", 33)
+	row := `<div class="v2-items-row item">` +
+		`<div class="order-background"><div class="index-number">Z</div></div>` +
+		`<div class="product cell"><div class="item-details"><div class="item-title">titlea</div></div></div>` +
+		`<div class="job cell"><div class="item-description">` + strings.Join(jobs, "\n") + `</div></div>` +
+		`<div class="qty cell">qtya</div><div class="unit cell">unita</div></div>`
+	pdf, lines := renderGridRowSplit(t, gridRowSplitDoc(400, `<div class="v2-items-grid showjobs">`+gridRowSplitLabels+row+`</div>`))
+	requirePrintedOnce(t, pdf, append(jobs, "Z", "titlea", "qtya", "unita", "endmarker")...)
+	requireOnPages(t, lines, onPage{"Z", 1}, onPage{"titlea", 1}, onPage{"qtya", 1}, onPage{"unita", 1}, onPage{jobs[0], 1}, onPage{jobs[32], 2})
+
+	firstX, firstOK := 0.0, false
+	for _, l := range lines {
+		if l.page == 0 {
+			firstX, firstOK = l.x(jobs[0])
+			if firstOK {
+				break
+			}
+		}
+	}
+	nextX, nextOK := 0.0, false
+	for _, l := range lines {
+		if l.page != 1 {
+			continue
+		}
+		for _, j := range jobs {
+			if x, ok := l.x(j); ok {
+				nextX, nextOK = x, true
+				break
+			}
+		}
+		if nextOK {
+			break
+		}
+	}
+	if !firstOK || !nextOK || math.Abs(firstX-nextX) > 0.5 {
+		t.Errorf("jobs text starts at x=%.2f (found %v) on page 1 and x=%.2f (found %v) on page 2, want the same x", firstX, firstOK, nextX, nextOK)
+	}
+
+	// The badge is the leftmost tall fill on the first page.
+	fills := filledPaths(t, pdf)
+	var badge *filledPath
+	for i, f := range fills {
+		if f.page == 0 && f.box.y2-f.box.y1 > 20 && (badge == nil || f.box.x1 < badge.box.x1-0.01) {
+			badge = &fills[i]
+		}
+	}
+	if badge == nil {
+		t.Fatal("no tall fill on page 1 for the index badge")
+	}
+	continued := false
+	for _, f := range fills {
+		if f.page == 1 && f.color == badge.color && f.box.y2-f.box.y1 > 20 &&
+			math.Abs(f.box.x1-badge.box.x1) < 0.5 && math.Abs(f.box.x2-badge.box.x2) < 0.5 {
+			continued = true
+		}
+	}
+	if !continued {
+		t.Errorf("the index badge strip (%s at x %.2f..%.2f) is not filled on page 2", badge.color, badge.box.x1, badge.box.x2)
+	}
 }

@@ -546,7 +546,9 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 // planRowFragment lays out a one-line row flex whose caller continues it on
 // the next page (LayoutArea.Fragment). Each item places what fits in the room
 // left, and the overflow flex holds the rest of each item at the width and
-// position it has here, with an empty box for an item that finished. An item
+// position it has here. An item that finished leaves its stretched box, empty,
+// on the next page (see emptyBox), or an empty slot when it is not stretched
+// or draws no box of its own. An item
 // that cannot start in the room left (an image, a box too tall to split)
 // continues whole, unless the flex is first on its page (Force), where it is
 // drawn whole. ok is false when no item splits; the flex is then laid out
@@ -608,6 +610,10 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 	items := make([]*FlexItem, len(line.items))
 	for j, item := range line.items {
 		elem := rest[j]
+		if elem == nil && f.stretches(item) {
+			// A finished item's stretched box goes on with the line.
+			elem = emptyBox(item.element)
+		}
 		if elem == nil {
 			elem = NewDiv()
 		}
@@ -631,26 +637,30 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 // stretchedItemPlan returns the plan of a row item grown to the line's cross
 // size under align-items: stretch, or plan when the item is not stretched.
 func (f *Flex) stretchedItemPlan(item *FlexItem, width, crossSize float64, plan LayoutPlan) LayoutPlan {
-	if plan.Consumed >= crossSize-0.01 {
-		return plan // already at or above line height
+	if plan.Consumed >= crossSize-0.01 || !f.stretches(item) {
+		return plan // already at or above line height, or not stretched
 	}
+	// Force the cross-size as an absolute height, re-layout, then clear so
+	// the element reverts to content-based sizing.
+	hs := item.element.(HeightSettable)
+	hs.ForceHeight(Pt(crossSize))
+	plan = item.element.PlanLayout(LayoutArea{Width: width, Height: crossSize})
+	hs.ClearHeightUnit()
+	return plan
+}
+
+// stretches reports whether a row item grows to the line's cross size: it is
+// aligned stretch and is a height-settable element with no explicit height.
+func (f *Flex) stretches(item *FlexItem) bool {
 	align := f.alignItems
 	if item.alignSelf != nil {
 		align = *item.alignSelf
 	}
 	if align != CrossAlignStretch {
-		return plan
+		return false
 	}
 	hs, ok := item.element.(HeightSettable)
-	if !ok || hs.HasExplicitHeight() {
-		return plan
-	}
-	// Force the cross-size as an absolute height, re-layout, then clear so
-	// the element reverts to content-based sizing.
-	hs.ForceHeight(Pt(crossSize))
-	plan = item.element.PlanLayout(LayoutArea{Width: width, Height: crossSize})
-	hs.ClearHeightUnit()
-	return plan
+	return ok && !hs.HasExplicitHeight()
 }
 
 // rowItemOffsets returns each row item's offset from the content box's left
@@ -1098,6 +1108,12 @@ func (f *Flex) overflowFrom(fittedLineCount int, lines []flexLine) *Flex {
 		remaining = append(remaining, lines[i].items...)
 	}
 	return f.overflowWithItems(remaining)
+}
+
+// emptyContinuation returns the flex's box with none of its content: one
+// empty item, so the box draws its background and borders and stretches.
+func (f *Flex) emptyContinuation() *Flex {
+	return f.overflowWithItems([]*FlexItem{{element: NewDiv()}})
 }
 
 // overflowWithItems builds a continuation Flex carrying the given items onto a

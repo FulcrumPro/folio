@@ -737,12 +737,12 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 		// The first child of a box that is first on its page is first on
 		// the page too.
 		force := area.Force && len(fittedBlocks) == 0
-		plan := elem.PlanLayout(LayoutArea{Width: max(innerWidth-left-right, 0), Height: remaining, Force: force})
+		plan := elem.PlanLayout(LayoutArea{Width: max(innerWidth-left-right, 0), Height: remaining, Force: force, Fragment: area.Fragment})
 		if (left > 0 || right > 0) && planWidth(plan) > innerWidth-left-right+0.01 {
 			// A box too wide for the space beside the floats (an explicit
 			// width) keeps its own place, as before floats narrowed siblings.
 			left = 0
-			plan = elem.PlanLayout(LayoutArea{Width: innerWidth, Height: remaining, Force: force})
+			plan = elem.PlanLayout(LayoutArea{Width: innerWidth, Height: remaining, Force: force, Fragment: area.Fragment})
 		}
 		// A child box with an explicit height that does not fit, or a
 		// break-inside: avoid child that would split, moves to the next
@@ -978,9 +978,17 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 
-	// Create overflow Div with remaining children.
-	overflowDiv := &Div{
-		elements:        overflowElements,
+	return LayoutPlan{
+		Status: LayoutPartial, Consumed: consumed, Blocks: blocks, Overflow: d.continuation(overflowElements),
+	}
+}
+
+// continuation returns the box of the Div's part on the next page, holding
+// elements. It keeps the box styles; the space before stays with the first
+// part.
+func (d *Div) continuation(elements []Element) *Div {
+	return &Div{
+		elements:        elements,
 		padding:         d.padding,
 		borders:         d.borders,
 		background:      d.background,
@@ -990,10 +998,21 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 		borderRadius:    d.borderRadius,
 		borderRadiusPct: d.borderRadiusPct,
 		overflow:        d.overflow,
+		marginLeft:      d.marginLeft,
 	}
-	return LayoutPlan{
-		Status: LayoutPartial, Consumed: consumed, Blocks: blocks, Overflow: overflowDiv,
-	}
+}
+
+// emptyContinuation returns the Div's box with none of its content, for a
+// stretched box whose content finished on this page while its row continues
+// on the next. Unlike a continuation that carries content, it keeps the
+// box's own width, since it has no content to size it.
+func (d *Div) emptyContinuation() *Div {
+	c := d.continuation(nil)
+	c.width, c.widthPct, c.widthUnit = d.width, d.widthPct, d.widthUnit
+	c.minWidth, c.minWidthUnit = d.minWidth, d.minWidthUnit
+	c.maxWidth, c.maxWidthUnit = d.maxWidth, d.maxWidthUnit
+	c.hCenter, c.hRight = d.hCenter, d.hRight
+	return c
 }
 
 // divLayoutRef carries Div-specific rendering data on a Line.

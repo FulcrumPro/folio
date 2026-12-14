@@ -137,6 +137,9 @@ func (c *converter) convertGrid(n *html.Node, style computedStyle) []layout.Elem
 	if style.Height != nil {
 		grid.ForceHeight(cssLengthToUnitValue(style.Height, c.containerWidth, style.FontSize))
 	}
+	if style.PageBreakInside == "avoid" {
+		grid.SetKeepTogether(true)
+	}
 
 	// Add children and their placements.
 	childIdx := 0

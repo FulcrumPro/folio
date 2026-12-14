@@ -15,6 +15,12 @@ type LayoutArea struct {
 	// that would return LayoutNothing then places what it can (a table its
 	// first row, a block its first child) and lets the rest overflow.
 	Force bool
+
+	// Fragment is set when the caller continues each part of the element
+	// that did not fit in place on the next page (a grid row split inside
+	// its cells), so a row flex may split its items instead of moving whole.
+	// A box passes it to its children.
+	Fragment bool
 }
 
 // explicitHeightOverflows reports whether elem is a box with its own CSS
@@ -32,6 +38,20 @@ func explicitHeightOverflows(elem Element, plan LayoutPlan, room float64) bool {
 		bottom = max(bottom, b.Y+b.Height)
 	}
 	return bottom > room+0.01
+}
+
+// emptyBox returns an element that draws elem's box with none of its content,
+// for a stretched grid cell or flex item whose content finished on this page
+// while its row continues on the next. Only a Div or a Flex draws a box of
+// its own; for any other element it returns nil.
+func emptyBox(elem Element) Element {
+	switch e := elem.(type) {
+	case *Div:
+		return e.emptyContinuation()
+	case *Flex:
+		return e.emptyContinuation()
+	}
+	return nil
 }
 
 // splitsKeptTogether reports whether plan splits a break-inside: avoid box.

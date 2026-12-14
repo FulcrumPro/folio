@@ -55,6 +55,11 @@ type Grid struct {
 	justifyContent  JustifyContent // distribute columns within container
 	alignContent    JustifyContent // distribute rows within container
 	alignContentSet bool           // true if align-content was explicitly set (distinguishes initial "normal" from explicit "flex-start")
+
+	// keepTogether (CSS break-inside: avoid) keeps the grid from splitting
+	// across pages: the renderer moves it whole to the next page, and a row
+	// splits inside its cells only when the grid is first on its page.
+	keepTogether bool
 }
 
 // NewGrid creates an empty grid container.
@@ -157,6 +162,13 @@ func (g *Grid) SetAlignItems(a AlignItems) *Grid { g.alignItems = a; return g }
 
 // SetJustifyContent sets distribution of columns within the container.
 func (g *Grid) SetJustifyContent(j JustifyContent) *Grid { g.justifyContent = j; return g }
+
+// SetKeepTogether prevents the grid from splitting across pages
+// (CSS break-inside: avoid).
+func (g *Grid) SetKeepTogether(v bool) *Grid { g.keepTogether = v; return g }
+
+// KeepTogether reports whether the grid should avoid splitting across pages.
+func (g *Grid) KeepTogether() bool { return g.keepTogether }
 
 // SetAlignContent sets distribution of rows within the container.
 func (g *Grid) SetAlignContent(j JustifyContent) *Grid {
@@ -486,25 +498,9 @@ func (g *Grid) PlanLayout(area LayoutArea) LayoutPlan {
 	// whole cell, not just the content. Without this a short cell in a tall row
 	// (the v3 line-item index badge, whose dark background must fill the row and
 	// whose number must center vertically) drew its background only behind its
-	// own content. Mirrors the flex cross-axis stretch pass. Only stretch a
-	// height-settable element with no explicit height that is shorter than its
-	// cell; clear the forced height afterwards so the element reverts to
-	// content sizing for any later (re)layout.
-	if g.alignItems == CrossAlignStretch {
-		for i, cell := range cells {
-			cellH := g.cellHeight(cell, rowHeights)
-			if cellPlans[i].Consumed >= cellH-0.01 {
-				continue
-			}
-			hs, ok := g.children[cell.childIdx].(HeightSettable)
-			if !ok || hs.HasExplicitHeight() {
-				continue
-			}
-			layoutWidth := g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths))
-			hs.ForceHeight(Pt(cellH))
-			cellPlans[i] = g.children[cell.childIdx].PlanLayout(LayoutArea{Width: layoutWidth, Height: cellH})
-			hs.ClearHeightUnit()
-		}
+	// own content. Mirrors the flex cross-axis stretch pass.
+	for i, cell := range cells {
+		cellPlans[i] = g.stretchedCellPlan(cell, cellPlans[i], g.cellHeight(cell, rowHeights), colWidths)
 	}
 
 	// Step 5: Position all cell blocks with alignment.
@@ -544,6 +540,34 @@ func (g *Grid) positionCells(cells []cssGridCell, cellPlans []LayoutPlan, colX, 
 		}
 	}
 	return allChildren
+}
+
+// stretchedCellPlan returns the plan of a cell's element grown to the cell
+// height h under align-items: stretch, or plan when the element is not
+// stretched. Only a height-settable element with no explicit height that is
+// shorter than its cell is stretched; its forced height is cleared afterwards
+// so it reverts to content sizing for any later (re)layout.
+func (g *Grid) stretchedCellPlan(cell cssGridCell, plan LayoutPlan, h float64, colWidths []float64) LayoutPlan {
+	if plan.Consumed >= h-0.01 || !g.stretches(cell) {
+		return plan
+	}
+	layoutWidth := g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths))
+	hs := g.children[cell.childIdx].(HeightSettable)
+	hs.ForceHeight(Pt(h))
+	plan = g.children[cell.childIdx].PlanLayout(LayoutArea{Width: layoutWidth, Height: h})
+	hs.ClearHeightUnit()
+	return plan
+}
+
+// stretches reports whether a cell's element grows to its cell height: the
+// grid aligns items stretch and the element is height-settable with no
+// explicit height.
+func (g *Grid) stretches(cell cssGridCell) bool {
+	if g.alignItems != CrossAlignStretch {
+		return false
+	}
+	hs, ok := g.children[cell.childIdx].(HeightSettable)
+	return ok && !hs.HasExplicitHeight()
 }
 
 // computeItemAlignOffset computes alignment offset for an item within its cell.
@@ -754,16 +778,22 @@ func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 		}
 	}
 
-	// Not even the first row fits in the remaining area. Signal that the
-	// whole grid must move to the next page, mirroring Flex's LayoutNothing
-	// behavior (flex.go). The renderer (render_plans.go) re-queues the grid
-	// onto a fresh page — where its rows split normally via the lastFitRow>=0
-	// path — and only force-renders (area height 1e9) when the grid is alone
-	// at the top of a fresh page, which bounds the recursion. Returning
-	// LayoutFull here (the old behavior) drew the row past the page edge and
-	// told the parent it fit, so the parent kept placing subsequent grids off
-	// the page bottom — silently dropping every line item after the first
-	// page (the v3 invoice/PO/quote/SO line-item rows are display:grid).
+	// The first row that does not fit splits inside its cells, as a browser
+	// splits a row that is not break-inside: avoid.
+	if plan, ok := g.splitRow(lastFitRow+1, cells, cellPlans, colX, colWidths, rowY, rowHeights, area, maxContentH); ok {
+		return plan
+	}
+
+	// Not even the first row fits in the remaining area, and it cannot split.
+	// Signal that the whole grid must move to the next page, mirroring Flex's
+	// LayoutNothing behavior (flex.go). The renderer (render_plans.go)
+	// re-queues the grid onto a fresh page, where the row fits or splits; a
+	// break-inside: avoid grid first on its page splits under Force, and a row
+	// that still cannot split is force-rendered (area height 1e9). Returning LayoutFull
+	// here (the old behavior) drew the row past the page edge and told the
+	// parent it fit, so the parent kept placing subsequent grids off the page
+	// bottom — silently dropping every line item after the first page (the v3
+	// invoice/PO/quote/SO line-item rows are display:grid).
 	if lastFitRow < 0 {
 		return LayoutPlan{Status: LayoutNothing}
 	}
@@ -796,35 +826,13 @@ func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 	containerBlock := g.makeContainerBlock(fittedChildren, totalH, area.Width)
 
 	// Build overflow Grid with remaining rows' children.
-	overflowGrid := NewGrid()
-	overflowGrid.templateCols = g.templateCols
-	overflowGrid.templateRows = nil // overflow doesn't carry forward explicit rows
-	overflowGrid.autoRows = g.autoRows
-	overflowGrid.rowGap = g.rowGap
-	overflowGrid.colGap = g.colGap
-	overflowGrid.padding = g.padding
-	overflowGrid.borders = g.borders
-	overflowGrid.background = g.background
-	overflowGrid.spaceAfter = g.spaceAfter
-	overflowGrid.justifyItems = g.justifyItems
-	overflowGrid.alignItems = g.alignItems
-	overflowGrid.justifyContent = g.justifyContent
-	overflowGrid.alignContent = g.alignContent
-
-	// Add children from overflow rows with adjusted placements.
+	overflowGrid := g.continuation()
 	overflowStartRow := lastFitRow + 1
-	for i, cell := range cells {
+	for _, cell := range cells {
 		if cell.rowStart < overflowStartRow {
 			continue // Already fitted.
 		}
-		_ = i // use original child
-		overflowGrid.children = append(overflowGrid.children, g.children[cell.childIdx])
-		overflowGrid.placements = append(overflowGrid.placements, GridPlacement{
-			ColStart: cell.colStart + 1, // back to 1-based
-			ColEnd:   cell.colEnd + 1,
-			RowStart: cell.rowStart - overflowStartRow + 1,
-			RowEnd:   cell.rowEnd - overflowStartRow + 1,
-		})
+		overflowGrid.addContinued(g.children[cell.childIdx], cell, overflowStartRow)
 	}
 
 	if len(overflowGrid.children) == 0 {
@@ -832,6 +840,155 @@ func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 	}
 
 	return LayoutPlan{Status: LayoutPartial, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}, Overflow: overflowGrid}
+}
+
+// splitRow splits row r inside its cells. Each cell places what fits in the
+// room left below the rows above it; the rest of each cell continues in the
+// same columns as the first row of the overflow grid. A cell that finished
+// leaves its stretched box there, empty (see emptyBox), so the row's boxes
+// run on across the break; a cell that is not stretched, or whose element
+// draws no box of its own, leaves its column empty. A cell whose content
+// cannot start in the room (an image, a box too tall to split, a first line
+// taller than the room) continues whole, unless the row is first on its page
+// (Force), where no page has more room and the cell is drawn whole, past the
+// page foot. Every split places part of at least one cell's content, so the
+// continuation always holds less content.
+// ok is false when the row does not split: when no cell places part of its
+// content, when a cell spans more than one row, when the grid has an explicit
+// height, or when the grid is break-inside: avoid (then only its first row
+// splits, when the grid is first on its page).
+func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
+	colX, colWidths []float64, rowY, rowHeights []float64,
+	area LayoutArea, maxContentH float64) (LayoutPlan, bool) {
+
+	if r >= len(rowHeights) || g.heightUnit != nil || (g.keepTogether && (!area.Force || r > 0)) {
+		return LayoutPlan{}, false
+	}
+	var rowCells []int
+	for i, cell := range cells {
+		if cell.rowStart > r || cell.rowEnd <= r {
+			continue
+		}
+		if cell.rowStart != r || cell.rowEnd != r+1 {
+			return LayoutPlan{}, false
+		}
+		rowCells = append(rowCells, i)
+	}
+	room := maxContentH - rowY[r] - g.padding.Bottom
+	if room <= 0 {
+		return LayoutPlan{}, false
+	}
+
+	// Only the first row of a grid that is first on its page is first on
+	// the page.
+	force := area.Force && r == 0
+	parts := make(map[int]LayoutPlan, len(rowCells))
+	rest := make(map[int]Element, len(rowCells))
+	split := false
+	for _, i := range rowCells {
+		cell := cells[i]
+		elem := g.children[cell.childIdx]
+		width := g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths))
+		plan := elem.PlanLayout(LayoutArea{Width: width, Height: room, Force: force, Fragment: true})
+		if force && plan.Status == LayoutNothing {
+			// First on its page, so no page has more room: draw the cell
+			// whole, past the page foot.
+			plan = elem.PlanLayout(LayoutArea{Width: width, Height: 1e9})
+		}
+		switch {
+		case plan.Status == LayoutNothing, !force && plan.Consumed > room+0.01:
+			rest[i] = elem
+		case plan.Status == LayoutPartial:
+			parts[i], split = plan, true
+			if plan.Overflow != nil {
+				rest[i] = plan.Overflow
+			}
+		default:
+			parts[i] = plan
+		}
+	}
+	if !split {
+		return LayoutPlan{}, false
+	}
+
+	partH := 0.0
+	for _, plan := range parts {
+		partH = max(partH, plan.Consumed)
+	}
+	heights := make([]float64, r+1)
+	copy(heights, rowHeights[:r])
+	heights[r] = partH
+
+	// The rows above r and the parts of row r, stretched to their row.
+	var placedCells []cssGridCell
+	var placedPlans []LayoutPlan
+	for i, cell := range cells {
+		plan, inRow := parts[i]
+		switch {
+		case cell.rowEnd <= r:
+			plan = g.stretchedCellPlan(cell, cellPlans[i], g.cellHeight(cell, heights), colWidths)
+		case !inRow:
+			continue
+		case plan.Status == LayoutFull:
+			plan = g.stretchedCellPlan(cell, plan, partH, colWidths)
+		}
+		placedCells = append(placedCells, cell)
+		placedPlans = append(placedPlans, plan)
+	}
+	totalH := rowY[r] + partH + g.padding.Bottom
+	consumed := g.spaceBefore + totalH + g.spaceAfter
+	containerBlock := g.makeContainerBlock(g.positionCells(placedCells, placedPlans, colX, colWidths, rowY, heights), totalH, area.Width)
+
+	overflowGrid := g.continuation()
+	rowContinues := len(rest) > 0
+	for i, cell := range cells {
+		switch {
+		case cell.rowStart > r:
+			overflowGrid.addContinued(g.children[cell.childIdx], cell, r)
+		case rest[i] != nil:
+			overflowGrid.addContinued(rest[i], cell, r)
+		case rowContinues && cell.rowStart == r && g.stretches(cell):
+			// A finished cell's stretched box goes on with the row.
+			if box := emptyBox(g.children[cell.childIdx]); box != nil {
+				overflowGrid.addContinued(box, cell, r)
+			}
+		}
+	}
+	if len(overflowGrid.children) == 0 {
+		return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}, true
+	}
+	return LayoutPlan{Status: LayoutPartial, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}, Overflow: overflowGrid}, true
+}
+
+// continuation returns an empty grid with this grid's columns, gaps, box
+// styles and alignment, to hold the rows that continue on the next page.
+func (g *Grid) continuation() *Grid {
+	return &Grid{
+		templateCols:   g.templateCols,
+		autoRows:       g.autoRows, // explicit rows are not carried forward
+		rowGap:         g.rowGap,
+		colGap:         g.colGap,
+		padding:        g.padding,
+		borders:        g.borders,
+		background:     g.background,
+		spaceAfter:     g.spaceAfter,
+		justifyItems:   g.justifyItems,
+		alignItems:     g.alignItems,
+		justifyContent: g.justifyContent,
+		alignContent:   g.alignContent,
+	}
+}
+
+// addContinued adds elem in the columns and rows of cell, with the rows
+// renumbered so that row firstRow becomes the first row.
+func (g *Grid) addContinued(elem Element, cell cssGridCell, firstRow int) {
+	g.children = append(g.children, elem)
+	g.placements = append(g.placements, GridPlacement{
+		ColStart: cell.colStart + 1, // back to 1-based
+		ColEnd:   cell.colEnd + 1,
+		RowStart: cell.rowStart - firstRow + 1,
+		RowEnd:   cell.rowEnd - firstRow + 1,
+	})
 }
 
 // resolveColumnWidths converts track definitions to absolute widths.

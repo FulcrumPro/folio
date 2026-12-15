@@ -625,9 +625,9 @@ func (d *Div) MaxWidth() float64 {
 	return maxW + floats + d.padding.Left + d.padding.Right
 }
 
-// hasAutoWidth reports whether the box has no explicit, percentage or
+// HasAutoWidth reports whether the box has no explicit, percentage or
 // fit-content width, so it fills whatever width its container gives it.
-func (d *Div) hasAutoWidth() bool {
+func (d *Div) HasAutoWidth() bool {
 	return d.widthUnit == nil && d.widthPct == 0 && d.width == 0 && !d.shrinkToFit
 }
 
@@ -639,7 +639,7 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 	// available area minus its left margin, so a non-zero margin-left shifts the
 	// left edge while the right edge stays put (negative margin widens / bleeds
 	// left). Boxes with a resolved width keep that width and only shift.
-	autoWidth := d.hasAutoWidth()
+	autoWidth := d.HasAutoWidth()
 	if autoWidth && d.marginLeft != 0 {
 		effectiveWidth = area.Width - d.marginLeft
 	}

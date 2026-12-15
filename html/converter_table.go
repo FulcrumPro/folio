@@ -120,7 +120,7 @@ func (c *converter) convertTable(n *html.Node, style computedStyle) []layout.Ele
 	// Apply CSS width as table minimum width so auto-sizing expands to fill.
 	// Use lazy UnitValue so percentages resolve at layout time against area.Width.
 	if style.Width != nil {
-		tbl.SetMinWidthUnit(cssLengthToUnitValue(style.Width, parentContainerWidth, style.FontSize))
+		tbl.SetMinWidthUnit(tableMinWidth(style, parentContainerWidth))
 	}
 
 	// Apply table-level margin/background/width via Div wrapper.
@@ -214,7 +214,7 @@ func (c *converter) convertCSSTable(n *html.Node, style computedStyle) []layout.
 
 	// Apply CSS width as table minimum width.
 	if style.Width != nil {
-		tbl.SetMinWidthUnit(cssLengthToUnitValue(style.Width, c.containerWidth, style.FontSize))
+		tbl.SetMinWidthUnit(tableMinWidth(style, c.containerWidth))
 	}
 
 	for child := n.FirstChild; child != nil; child = child.NextSibling {

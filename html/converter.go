@@ -592,6 +592,21 @@ type AbsoluteItem struct {
 	RightAligned   bool // true when positioned with CSS right (X is right-edge offset)
 	BottomAnchored bool // true when CSS used `bottom:` to position the element — Y refers to the BOTTOM edge of the laid-out element, not the top
 	ZIndex         int  // z-index: negative = render behind normal flow
+
+	// ContentBox is set for position: fixed, and a consumer must pass it on
+	// as layout.AbsoluteOpts.ContentBox. X and Y are then CSS offsets from
+	// the content box of each page, inside the page margins, as a browser
+	// places a fixed box when it prints: X from its left edge (its right
+	// edge when RightAligned), Y down from its top edge (up from its bottom
+	// edge when BottomAnchored). Width is 0: the element is laid out at the
+	// content width, and its CSS width is a Div width that resolves against
+	// it.
+	ContentBox bool
+	// XUnit and YUnit hold a ContentBox item's percentage offsets, which
+	// resolve against the content box at layout (X and Y hold them resolved
+	// against the page); nil for an offset in absolute units. A consumer
+	// passes them on as layout.AbsoluteOpts.XUnit and YUnit.
+	XUnit, YUnit *layout.UnitValue
 }
 
 // ConvertFull parses an HTML string and returns both normal-flow elements
@@ -1440,66 +1455,81 @@ func (c *converter) isFloatRunChild(child *html.Node, parentStyle computedStyle)
 // three side-by-side thirds); items shrink to share one line (NoWrap) and align
 // to the top, matching float column behavior. The Float wrapper that
 // convertElement adds is unwrapped so the flex sees the underlying box.
+//
+// Left floats stack from the left edge in DOM order. Right floats stack from
+// the right edge, so the first in DOM order ends up rightmost (the .NET DocGen
+// Job traveler header floats its Quantity / Production-Due columns right). The
+// row holds the left floats in DOM order, then the right floats in reverse DOM
+// order. A row of right floats only is packed at the end; otherwise the first
+// right float takes an auto left margin, which pushes the right floats to the
+// right edge. A float that generates no box (an empty block with no box
+// styles) takes no place in the row, so its side does not count.
 func (c *converter) floatRunToRow(children []*html.Node, parentStyle computedStyle) layout.Element {
-	// float:right floats stack from the right edge — the first DOM element ends
-	// up rightmost — so a run of right floats lays out in REVERSE DOM order,
-	// right-aligned. float:left keeps DOM order, left-aligned. (The .NET DocGen
-	// Job traveler header floats its Quantity / Production-Due columns right;
-	// laid out in DOM order they appeared swapped vs Chrome.)
-	allRight := len(children) > 0
+	var lefts, rights []*layout.FlexItem
 	for _, child := range children {
-		if c.computeElementStyle(child, parentStyle).Float != "right" {
-			allRight = false
-			break
+		childStyle := c.computeElementStyle(child, parentStyle)
+		item := c.floatRunItem(child, childStyle, parentStyle)
+		if item == nil {
+			continue
+		}
+		if childStyle.Float == "right" {
+			rights = append(rights, item)
+		} else {
+			lefts = append(lefts, item)
 		}
 	}
 	flex := layout.NewFlex()
 	flex.SetDirection(layout.FlexRow)
 	flex.SetAlignItems(layout.CrossAlignStart)
-	if allRight {
-		flex.SetJustifyContent(layout.JustifyFlexEnd)
-		reversed := make([]*html.Node, len(children))
-		for i, ch := range children {
-			reversed[len(children)-1-i] = ch
-		}
-		children = reversed
+	for _, item := range lefts {
+		flex.AddItem(item)
 	}
-	for _, child := range children {
-		childStyle := c.computeElementStyle(child, parentStyle)
-		childElems := c.convertNode(child, parentStyle)
-		for i, e := range childElems {
-			if f, ok := e.(*layout.Float); ok {
-				childElems[i] = f.Content()
-			}
-		}
-		if len(childElems) == 0 {
-			continue
-		}
-		var elem layout.Element
-		if len(childElems) == 1 {
-			elem = childElems[0]
+	for i := len(rights) - 1; i >= 0; i-- {
+		flex.AddItem(rights[i])
+	}
+	if len(rights) > 0 {
+		if len(lefts) == 0 {
+			flex.SetJustifyContent(layout.JustifyFlexEnd)
 		} else {
-			wrap := layout.NewDiv()
-			for _, ce := range childElems {
-				wrap.Add(ce)
-			}
-			elem = wrap
-		}
-		if childStyle.Width != nil {
-			// Consume the float's width as flex-basis and clear it on the inner
-			// box so the percentage isn't resolved twice (once as basis against
-			// the row, once by the Div against its allocated width).
-			item := layout.NewFlexItem(elem)
-			item.SetBasisUnit(cssLengthToUnitValue(childStyle.Width, c.containerWidth, childStyle.FontSize))
-			if d, ok := elem.(*layout.Div); ok {
-				d.ClearWidthUnit()
-			}
-			flex.AddItem(item)
-		} else {
-			flex.Add(elem)
+			rights[len(rights)-1].SetMarginLeftAuto()
 		}
 	}
 	return flex
+}
+
+// floatRunItem converts one float of a run into its flex item, or returns nil
+// when the float generates no box.
+func (c *converter) floatRunItem(child *html.Node, childStyle, parentStyle computedStyle) *layout.FlexItem {
+	childElems := c.convertNode(child, parentStyle)
+	for i, e := range childElems {
+		if f, ok := e.(*layout.Float); ok {
+			childElems[i] = f.Content()
+		}
+	}
+	if len(childElems) == 0 {
+		return nil
+	}
+	var elem layout.Element
+	if len(childElems) == 1 {
+		elem = childElems[0]
+	} else {
+		wrap := layout.NewDiv()
+		for _, ce := range childElems {
+			wrap.Add(ce)
+		}
+		elem = wrap
+	}
+	item := layout.NewFlexItem(elem)
+	if childStyle.Width != nil {
+		// Consume the float's width as flex-basis and clear it on the inner
+		// box so the percentage isn't resolved twice (once as basis against
+		// the row, once by the Div against its allocated width).
+		item.SetBasisUnit(cssLengthToUnitValue(childStyle.Width, c.containerWidth, childStyle.FontSize))
+		if d, ok := elem.(*layout.Div); ok {
+			d.ClearWidthUnit()
+		}
+	}
+	return item
 }
 
 // inlineFloatRow handles the .NET DocGen `.title-bar` pattern: a leading inline
@@ -1942,9 +1972,25 @@ func (c *converter) convertElement(n *html.Node, parentStyle computedStyle) []la
 				cb.pending = append(cb.pending, ov)
 			} else {
 				// No positioned ancestor — fall back to page-level absolute.
+				// A fixed box is measured from the page content box.
+				fixed := style.Position == "fixed"
+				if fixed && style.Width != nil {
+					e = fixedWidthBox(e, cssLengthToUnitValue(style.Width, c.containerWidth, style.FontSize))
+				}
 				item := AbsoluteItem{
-					Element: e,
-					Fixed:   style.Position == "fixed",
+					Element:    e,
+					Fixed:      fixed,
+					ContentBox: fixed,
+				}
+				if fixed {
+					item.XUnit = percentOffset(style.Left, style.FontSize)
+					if style.Left == nil {
+						item.XUnit = percentOffset(style.Right, style.FontSize)
+					}
+					item.YUnit = percentOffset(style.Top, style.FontSize)
+					if style.Top == nil {
+						item.YUnit = percentOffset(style.Bottom, style.FontSize)
+					}
 				}
 				if style.Left != nil {
 					item.X = style.Left.toPoints(cbWidth, style.FontSize)
@@ -1953,11 +1999,15 @@ func (c *converter) convertElement(n *html.Node, parentStyle computedStyle) []la
 					item.RightAligned = true
 				}
 				if style.Top != nil {
-					// CSS top → PDF y: page_height - top
-					item.Y = cbHeight - style.Top.toPoints(cbHeight, style.FontSize)
+					item.Y = style.Top.toPoints(cbHeight, style.FontSize)
+					if !fixed {
+						// CSS top → PDF y: page_height - top
+						item.Y = cbHeight - item.Y
+					}
 				} else if style.Bottom != nil {
 					// CSS `bottom:` says the BOTTOM edge of the element
-					// sits this far above the page bottom. PDF Y origin
+					// sits this far above the page bottom (the content box
+					// bottom for a fixed box). PDF Y origin
 					// is bottom-left, so Y = bottomVal — but drawBlock
 					// interprets the offset Y as the element's TOP, not
 					// bottom. Mark BottomAnchored so the renderer adds
@@ -1965,7 +2015,7 @@ func (c *converter) convertElement(n *html.Node, parentStyle computedStyle) []la
 					item.Y = style.Bottom.toPoints(cbHeight, style.FontSize)
 					item.BottomAnchored = true
 				}
-				if style.Width != nil {
+				if style.Width != nil && !fixed {
 					item.Width = style.Width.toPoints(cbWidth, style.FontSize)
 				}
 				item.ZIndex = style.ZIndex

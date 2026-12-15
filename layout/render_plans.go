@@ -489,10 +489,10 @@ func (r *Renderer) renderAbsolutes(pages []PageResult, defaultWidth float64, tot
 	lastPage := len(pages) - 1
 
 	for _, item := range r.absolutes {
-		// A fixed element (position: fixed) is drawn on every page; its
-		// geometry is page-relative (resolved against page width/height) so it
-		// is laid out and placed identically on each page. Non-fixed elements
-		// resolve to a single page: an explicit pageIndex, or -1 ⇒ last page.
+		// A fixed element (position: fixed) is drawn on every page, laid out
+		// and placed against each page's box (see drawAbsoluteOnPage).
+		// Non-fixed elements resolve to a single page: an explicit pageIndex,
+		// or -1 ⇒ last page.
 		if item.fixed {
 			for pageIdx := range pages {
 				r.drawAbsoluteOnPage(pages, item, pageIdx, defaultWidth, totalPages)
@@ -516,15 +516,34 @@ func (r *Renderer) renderAbsolutes(pages []PageResult, defaultWidth float64, tot
 func (r *Renderer) drawAbsoluteOnPage(pages []PageResult, item absoluteItem, pageIdx int, defaultWidth float64, totalPages int) {
 	page := &pages[pageIdx]
 
+	// The box the item is measured from: the page, or under contentBox the
+	// area inside this page's margins.
+	var m Margins
+	boxW, boxH := r.pageWidth, r.pageHeight
+	if item.contentBox {
+		m = r.marginsForPage(pageIdx)
+		boxW = r.pageWidth - m.Left - m.Right
+		boxH = r.pageHeight - m.Top - m.Bottom
+		if item.xUnit != nil {
+			item.x = item.xUnit.Resolve(boxW)
+		}
+		if item.yUnit != nil {
+			item.y = item.yUnit.Resolve(boxH)
+		}
+	}
+
 	layoutWidth := item.width
 	if layoutWidth <= 0 {
 		layoutWidth = defaultWidth
+		if item.contentBox {
+			layoutWidth = boxW
+		}
 	}
 
-	area := LayoutArea{Width: layoutWidth, Height: r.pageHeight}
+	area := LayoutArea{Width: layoutWidth, Height: boxH}
 	plan := item.elem.PlanLayout(area)
 
-	x := item.x
+	x := m.Left + item.x
 	if item.rightAligned {
 		elemWidth := 0.0
 		for _, block := range plan.Blocks {
@@ -532,7 +551,7 @@ func (r *Renderer) drawAbsoluteOnPage(pages []PageResult, item absoluteItem, pag
 				elemWidth = w
 			}
 		}
-		x = r.pageWidth - item.x - elemWidth
+		x = m.Left + boxW - item.x - elemWidth
 	}
 
 	// drawBlock interprets the offset Y as the position of the element's
@@ -541,7 +560,12 @@ func (r *Renderer) drawAbsoluteOnPage(pages []PageResult, item absoluteItem, pag
 	// to item.y. plan.Consumed is the total laid-out height. (Composes with
 	// upstream's position:fixed every-page emission — a footer can be both.)
 	drawY := item.y
-	if item.bottomAnchored {
+	switch {
+	case item.contentBox && item.bottomAnchored:
+		drawY = m.Bottom + item.y + plan.Consumed
+	case item.contentBox:
+		drawY = r.pageHeight - m.Top - item.y
+	case item.bottomAnchored:
 		drawY = item.y + plan.Consumed
 	}
 

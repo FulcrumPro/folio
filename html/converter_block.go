@@ -69,6 +69,36 @@ func cssLengthToUnitValue(l *cssLength, containerWidth, fontSize float64) layout
 	return layout.Pt(l.toPoints(containerWidth, fontSize))
 }
 
+// percentOffset returns l as an offset resolved at layout when it depends on
+// the size of its containing block (a percentage, or a calc() with one), and
+// nil otherwise.
+func percentOffset(l *cssLength, fontSize float64) *layout.UnitValue {
+	if l == nil || (l.Unit != "%" && !l.dependsOnPercent()) {
+		return nil
+	}
+	u := cssLengthToUnitValue(l, 0, fontSize)
+	return &u
+}
+
+// fixedWidthBox returns e with the CSS width w of a fixed box, so the width
+// resolves once against the content box it is laid out in. A Div with its
+// own width keeps it; any other element is wrapped in a Div of width w.
+func fixedWidthBox(e layout.Element, w layout.UnitValue) layout.Element {
+	if d, ok := e.(*layout.Div); ok && !d.HasAutoWidth() {
+		return e
+	}
+	return layout.NewDiv().Add(e).SetWidthUnit(w)
+}
+
+// tableMinWidth returns the minimum width a table takes from its CSS width.
+// A fixed table fills the Div that fixedWidthBox gives its width.
+func tableMinWidth(style computedStyle, containerWidth float64) layout.UnitValue {
+	if style.Position == "fixed" {
+		return layout.Pct(100)
+	}
+	return cssLengthToUnitValue(style.Width, containerWidth, style.FontSize)
+}
+
 // narrowContainerWidth saves the current containerWidth, narrows it based on
 // the element's padding/border/width, and returns a restore function.
 //

@@ -93,6 +93,10 @@ func renderHTMLToPDF(src string) ([]byte, error) {
 			BottomAnchored: abs.BottomAnchored,
 			ZIndex:         abs.ZIndex,
 			PageIndex:      -1,
+			Fixed:          abs.Fixed,
+			ContentBox:     abs.ContentBox,
+			XUnit:          abs.XUnit,
+			YUnit:          abs.YUnit,
 		})
 	}
 	return doc.ToBytes()

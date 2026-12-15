@@ -144,14 +144,18 @@ func (d *Document) AddConvertResult(result *foliohtml.ConvertResult) error {
 	// Add absolutely positioned elements.
 	for _, abs := range result.Absolutes {
 		d.absolutes = append(d.absolutes, absoluteElement{
-			elem:         abs.Element,
-			x:            abs.X,
-			y:            abs.Y,
-			width:        abs.Width,
-			pageIndex:    -1,
-			rightAligned: abs.RightAligned,
-			zIndex:       abs.ZIndex,
-			fixed:        abs.Fixed,
+			elem:           abs.Element,
+			x:              abs.X,
+			y:              abs.Y,
+			width:          abs.Width,
+			pageIndex:      -1,
+			rightAligned:   abs.RightAligned,
+			zIndex:         abs.ZIndex,
+			fixed:          abs.Fixed,
+			bottomAnchored: abs.BottomAnchored,
+			contentBox:     abs.ContentBox,
+			xUnit:          abs.XUnit,
+			yUnit:          abs.YUnit,
 		})
 	}
 

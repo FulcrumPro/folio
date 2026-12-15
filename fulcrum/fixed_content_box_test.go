@@ -4,6 +4,7 @@
 package fulcrum
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -18,16 +19,21 @@ import (
 // margin: 0.45in } }`, and the v3 documents print their footer with
 // `.page-ender { position: fixed; width: 95% }`.
 
-// spanEnd returns where the first-page span whose text is text ends.
-func spanEnd(t *testing.T, pdf []byte, text string) float64 {
+// lineEnd returns where the first-page line that prints only marker ends. A
+// kerned word is drawn as several spans, so the line's spans are joined.
+func lineEnd(t *testing.T, pdf []byte, marker string) float64 {
 	t.Helper()
+	l := markerLine(t, printedLines(t, pdf), 0, marker)
+	if l.text != marker {
+		t.Fatalf("%s shares its line: %q", marker, l.text)
+	}
+	end := math.Inf(-1)
 	for _, s := range pageSpans(t, pdf) {
-		if strings.TrimSpace(s.Text) == text {
-			return s.X + s.Width
+		if math.Abs(s.Y-l.y) < 0.01 && strings.TrimSpace(s.Text) != "" {
+			end = max(end, s.X+s.Width)
 		}
 	}
-	t.Fatalf("%s not printed", text)
-	return 0
+	return end
 }
 
 // markerLine returns the first printed line on page that holds marker.
@@ -77,7 +83,7 @@ func TestFixedTopLeftMeasuresFromContentBox(t *testing.T) {
 		t.Errorf("HEADLEFT baseline at y=%.1f, want just below the top margin at y=%.0f", left.y, contentTop)
 	}
 
-	head, body := spanEnd(t, pdf, "HEADRIGHT"), spanEnd(t, pdf, "BODYRIGHT")
+	head, body := lineEnd(t, pdf, "HEADRIGHT"), lineEnd(t, pdf, "BODYRIGHT")
 	if head < body-0.5 || head > body+0.5 {
 		t.Errorf("HEADRIGHT ends at x=%.1f, BODYRIGHT at x=%.1f: width: 100%% of the fixed box is not the content width", head, body)
 	}
@@ -99,7 +105,7 @@ func TestFixedPercentWidthResolvesOnce(t *testing.T) {
 		<div style="width:95%"><div class="end">FLOWEND</div></div>
 	</body></html>`
 	pdf := renderDocument(t, src)
-	fixed, flow := spanEnd(t, pdf, "FIXEDEND"), spanEnd(t, pdf, "FLOWEND")
+	fixed, flow := lineEnd(t, pdf, "FIXEDEND"), lineEnd(t, pdf, "FLOWEND")
 	if fixed < flow-0.5 || fixed > flow+0.5 {
 		t.Errorf("FIXEDEND ends at x=%.1f, FLOWEND at x=%.1f: the fixed box is not 95%% of the content width", fixed, flow)
 	}

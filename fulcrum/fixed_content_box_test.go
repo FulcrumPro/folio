@@ -11,25 +11,48 @@ import (
 // The tests in this file pin the v0.9.1-fulcrum.44 position: fixed fix. When
 // Chrome prints, it places a fixed box against the page content box, the area
 // inside the @page margins, on every page, and resolves the box's percentage
-// width against that area. folio placed it against the page edge and resolved
-// `width: 100%` against the page width.
+// width against that area.
 //
 // The .NET DocGen Job traveler prints its header with `.page-header {
 // position: fixed; top: 0; width: 100% }` under `@media print { @page {
-// margin: 0.45in } }`; folio printed it tight against the page corner, in the
-// margin.
+// margin: 0.45in } }`, and the v3 documents print their footer with
+// `.page-ender { position: fixed; width: 95% }`.
+
+// spanEnd returns where the first-page span whose text is text ends.
+func spanEnd(t *testing.T, pdf []byte, text string) float64 {
+	t.Helper()
+	for _, s := range pageSpans(t, pdf) {
+		if strings.TrimSpace(s.Text) == text {
+			return s.X + s.Width
+		}
+	}
+	t.Fatalf("%s not printed", text)
+	return 0
+}
+
+// markerLine returns the first printed line on page that holds marker.
+func markerLine(t *testing.T, lines []printedLine, page int, marker string) printedLine {
+	t.Helper()
+	for _, l := range lines {
+		if _, ok := l.x(marker); ok && l.page == page {
+			return l
+		}
+	}
+	t.Fatalf("%s not printed on page %d; lines: %+v", marker, page+1, lines)
+	return printedLine{}
+}
 
 // TestFixedTopLeftMeasuresFromContentBox: a fixed box at top: 0; left: 0 starts
 // at the top-left corner of the content box, and its width: 100% is the
-// content width, so right-aligned text inside it ends at the right margin. The
-// @page rule sits inside @media print, as in the traveler, and its margins
-// differ on every side: 30pt top, 40pt right, 50pt bottom, 60pt left. The
-// content box of the 612 x 792pt page is x = 60..572 and its top is y = 762.
+// content width, so right-aligned text inside it ends where right-aligned text
+// in the flow ends. The @page rule sits inside @media print, as in the
+// traveler, and its margins differ on every side: 30pt top, 40pt right, 50pt
+// bottom, 60pt left. The content box of the 612 x 792pt page starts at x = 60
+// and its top is at y = 762.
 func TestFixedTopLeftMeasuresFromContentBox(t *testing.T) {
 	const (
-		contentLeft  = 60.0
-		contentRight = 572.0
-		contentTop   = 762.0
+		contentLeft = 60.0
+		contentTop  = 762.0
 	)
 	src := `<html><head><style>
 		body{margin:0;padding:0;font-size:10pt}
@@ -41,47 +64,120 @@ func TestFixedTopLeftMeasuresFromContentBox(t *testing.T) {
 	</style></head><body>
 		<div class="head"><div>HEADLEFT</div><div class="end">HEADRIGHT</div></div>
 		<div style="height:100pt"></div>
-		<p>BODYTEXT</p>
+		<div class="end">BODYRIGHT</div>
 	</body></html>`
 	pdf := renderDocument(t, src)
 
-	var left *printedLine
-	lines := printedLines(t, pdf)
-	for i := range lines {
-		if _, ok := lines[i].x("HEADLEFT"); ok {
-			left = &lines[i]
-			break
-		}
-	}
-	if left == nil {
-		t.Fatalf("HEADLEFT not printed; lines: %+v", lines)
-	}
+	left := markerLine(t, printedLines(t, pdf), 0, "HEADLEFT")
 	x, _ := left.x("HEADLEFT")
 	if !near(x, contentLeft) {
 		t.Errorf("HEADLEFT starts at x=%.1f, want the %.0fpt left margin", x, contentLeft)
 	}
-	// The first line's baseline sits one ascent below the top of the box.
 	if left.y > contentTop || left.y < contentTop-15 {
 		t.Errorf("HEADLEFT baseline at y=%.1f, want just below the top margin at y=%.0f", left.y, contentTop)
 	}
 
-	end := -1.0
-	for _, s := range pageSpans(t, pdf) {
-		if strings.TrimSpace(s.Text) == "HEADRIGHT" {
-			end = s.X + s.Width
+	head, body := spanEnd(t, pdf, "HEADRIGHT"), spanEnd(t, pdf, "BODYRIGHT")
+	if head < body-0.5 || head > body+0.5 {
+		t.Errorf("HEADRIGHT ends at x=%.1f, BODYRIGHT at x=%.1f: width: 100%% of the fixed box is not the content width", head, body)
+	}
+}
+
+// TestFixedPercentWidthResolvesOnce: a fixed box's percentage width resolves
+// once, against the content width, as the same width does in the flow. The
+// fixed box and the flow box are both 95% wide, like the v3 .page-ender, so
+// right-aligned text in each ends at the same x.
+func TestFixedPercentWidthResolvesOnce(t *testing.T) {
+	src := `<html><head><style>
+		body{margin:0;padding:0;font-size:10pt}
+		@page { margin: 30pt 40pt 50pt 60pt; }
+		.foot { position: fixed; top: 0; left: 0; width: 95%; }
+		.end { text-align: right; }
+	</style></head><body>
+		<div class="foot"><div class="end">FIXEDEND</div></div>
+		<div style="height:100pt"></div>
+		<div style="width:95%"><div class="end">FLOWEND</div></div>
+	</body></html>`
+	pdf := renderDocument(t, src)
+	fixed, flow := spanEnd(t, pdf, "FIXEDEND"), spanEnd(t, pdf, "FLOWEND")
+	if fixed < flow-0.5 || fixed > flow+0.5 {
+		t.Errorf("FIXEDEND ends at x=%.1f, FLOWEND at x=%.1f: the fixed box is not 95%% of the content width", fixed, flow)
+	}
+}
+
+// TestFixedBoxFollowsEachPageMargins: a fixed box drawn on every page is
+// placed against the content box of each page. The first page has wider
+// margins (`@page :first`) than the second.
+func TestFixedBoxFollowsEachPageMargins(t *testing.T) {
+	src := `<html><head><style>
+		body{margin:0;padding:0;font-size:10pt}
+		@page { margin: 30pt; }
+		@page :first { margin: 80pt 30pt 30pt 100pt; }
+		.head { position: fixed; top: 0; left: 0; }
+	</style></head><body>
+		<div class="head">HEADMARK</div>
+		` + filler(50) + `
+	</body></html>`
+	pdf := renderDocument(t, src)
+	lines := printedLines(t, pdf)
+	for _, want := range []struct {
+		page      int
+		left, top float64
+	}{
+		{0, 100, 712},
+		{1, 30, 762},
+	} {
+		l := markerLine(t, lines, want.page, "HEADMARK")
+		x, _ := l.x("HEADMARK")
+		if !near(x, want.left) {
+			t.Errorf("page %d: HEADMARK starts at x=%.1f, want the %.0fpt left margin", want.page+1, x, want.left)
+		}
+		if l.y > want.top || l.y < want.top-15 {
+			t.Errorf("page %d: HEADMARK baseline at y=%.1f, want just below the top margin at y=%.0f", want.page+1, l.y, want.top)
 		}
 	}
-	if end < 0 {
-		t.Fatal("HEADRIGHT not printed")
+}
+
+// TestFixedPercentOffsetsMeasureFromContentBox: a fixed box's percentage
+// offsets resolve against the content box, the box they place it in. With
+// margins of 30pt top, 40pt right, 50pt bottom and 60pt left, the content box
+// is 512 x 712pt, from x = 60 and y = 50 to y = 762. top: 50%; left: 50% puts
+// the box's top-left corner at x = 60 + 256 = 316, y = 762 - 356 = 406.
+// right: 25%; bottom: 25% puts a 100pt box's left edge at x = 572 - 128 - 100
+// = 344 and its bottom edge at y = 50 + 178 = 228.
+func TestFixedPercentOffsetsMeasureFromContentBox(t *testing.T) {
+	src := `<html><head><style>
+		body{margin:0;padding:0;font-size:10pt}
+		@page { margin: 30pt 40pt 50pt 60pt; }
+		.tl { position: fixed; top: 50%; left: 50%; }
+		.br { position: fixed; right: 25%; bottom: 25%; width: 100pt; }
+	</style></head><body>
+		<div class="tl">PCTTOPLEFT</div>
+		<div class="br">PCTBOTRIGHT</div>
+		<p>BODYTEXT</p>
+	</body></html>`
+	lines := printedLines(t, renderDocument(t, src))
+
+	tl := markerLine(t, lines, 0, "PCTTOPLEFT")
+	if x, _ := tl.x("PCTTOPLEFT"); !near(x, 316) {
+		t.Errorf("PCTTOPLEFT starts at x=%.1f, want 316", x)
 	}
-	if end < contentRight-1.5 || end > contentRight+1.5 {
-		t.Errorf("HEADRIGHT ends at x=%.1f, want the right margin at x=%.0f: width: 100%% is the content width", end, contentRight)
+	if tl.y > 406 || tl.y < 406-15 {
+		t.Errorf("PCTTOPLEFT baseline at y=%.1f, want just below y=406", tl.y)
+	}
+
+	br := markerLine(t, lines, 0, "PCTBOTRIGHT")
+	if x, _ := br.x("PCTBOTRIGHT"); !near(x, 344) {
+		t.Errorf("PCTBOTRIGHT starts at x=%.1f, want 344", x)
+	}
+	if br.y < 228 || br.y > 228+15 {
+		t.Errorf("PCTBOTRIGHT baseline at y=%.1f, want just above y=228", br.y)
 	}
 }
 
 // TestAbsoluteInPositionedAncestorUnchanged is a control: position: absolute
-// inside a positioned ancestor is placed against the ancestor, as before the
-// fix, so left: 10pt puts it 10pt right of the ancestor's text.
+// inside a positioned ancestor is placed against the ancestor, so left: 10pt
+// puts it 10pt right of the ancestor's text.
 func TestAbsoluteInPositionedAncestorUnchanged(t *testing.T) {
 	src := `<html><head><style>
 		body{margin:0;padding:0;font-size:10pt}
@@ -90,19 +186,9 @@ func TestAbsoluteInPositionedAncestorUnchanged(t *testing.T) {
 		<div style="position:relative">ANCHOR<div style="position:absolute;top:30pt;left:10pt">CHILD</div></div>
 	</body></html>`
 	pdf := renderDocument(t, src)
-	xs := map[string]float64{}
-	for _, l := range printedLines(t, pdf) {
-		for _, m := range []string{"ANCHOR", "CHILD"} {
-			if x, ok := l.x(m); ok {
-				xs[m] = x
-			}
-		}
-	}
-	anchor, okA := xs["ANCHOR"]
-	child, okC := xs["CHILD"]
-	if !okA || !okC {
-		t.Fatalf("markers missing: %v", xs)
-	}
+	lines := printedLines(t, pdf)
+	anchor, _ := markerLine(t, lines, 0, "ANCHOR").x("ANCHOR")
+	child, _ := markerLine(t, lines, 0, "CHILD").x("CHILD")
 	if !near(anchor, 40) || !near(child, anchor+10) {
 		t.Errorf("ANCHOR x=%.1f CHILD x=%.1f, want ANCHOR at the 40pt margin and CHILD 10pt right of it", anchor, child)
 	}

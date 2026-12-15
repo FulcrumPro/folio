@@ -35,10 +35,10 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 	}
 
 	// Skip bidi processing if all words are empty or contain only
-	// whitespace/control characters (e.g. lineBreakMarker). The bidi
-	// library panics on Order().Direction() for content-free strings.
-	// Respect the base direction parameter so that the caller gets
-	// RTL alignment even for whitespace-only lines in an RTL paragraph.
+	// whitespace/control characters (e.g. lineBreakMarker): there is
+	// nothing to reorder. Respect the base direction parameter so that
+	// the caller gets RTL alignment even for whitespace-only lines in an
+	// RTL paragraph.
 	hasContent := false
 	for _, w := range words {
 		for _, r := range w.Text {
@@ -52,11 +52,7 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 		}
 	}
 	if !hasContent {
-		fallback := DirectionLTR
-		if base == DirectionRTL {
-			fallback = DirectionRTL
-		}
-		return words, fallback
+		return words, unorderedDirection(base)
 	}
 
 	// Separate inline-block words (Text=="") from text words. Inline
@@ -107,6 +103,13 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 	ord, err := p.Order()
 	if err != nil {
 		return words, DirectionLTR
+	}
+	// SetString classifies runes only up to the first paragraph separator
+	// (Bidi class B, such as U+001D in a scanned GS1 barcode). Text that
+	// starts with one leaves nothing classified, and Order returns no runs,
+	// whose Direction would index an empty slice.
+	if ord.NumRuns() == 0 {
+		return words, unorderedDirection(base)
 	}
 
 	// Resolve the base direction from the Ordering.
@@ -205,6 +208,15 @@ func resolveLineBidi(words []Word, base Direction) ([]Word, Direction) {
 	}
 
 	return visual, resolved
+}
+
+// unorderedDirection is the direction of a line the bidi algorithm does
+// not order: the base direction, with DirectionAuto taken as LTR.
+func unorderedDirection(base Direction) Direction {
+	if base == DirectionRTL {
+		return DirectionRTL
+	}
+	return DirectionLTR
 }
 
 // splitMixedBidiWord checks if a word contains characters at different

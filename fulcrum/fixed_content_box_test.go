@@ -20,24 +20,32 @@ import (
 // margin: 0.45in } }`, and the v3 documents print their footer with
 // `.page-ender { position: fixed; width: 95% }`.
 
-// lineStarts returns where each first-page line that prints only marker
-// starts, from the top of the page down. The lines print the same word, so
-// they end at the same x exactly when they start at the same x.
-func lineStarts(t *testing.T, pdf []byte, marker string, want int) []float64 {
+// markerLines returns the want first-page lines that print marker, from the
+// top of the page down.
+func markerLines(t *testing.T, pdf []byte, marker string, want int) []printedLine {
 	t.Helper()
 	var lines []printedLine
 	for _, l := range printedLines(t, pdf) {
-		if l.page == 0 && l.text == marker {
+		if _, ok := l.x(marker); ok && l.page == 0 {
 			lines = append(lines, l)
 		}
 	}
 	if len(lines) != want {
-		t.Fatalf("%d lines print only %s on page 1, want %d", len(lines), marker, want)
+		t.Fatalf("%d lines print %s on page 1, want %d", len(lines), marker, want)
 	}
 	slices.SortFunc(lines, func(a, b printedLine) int { return cmp.Compare(b.y, a.y) })
-	xs := make([]float64, len(lines))
-	for i, l := range lines {
-		xs[i], _ = l.x(marker)
+	return lines
+}
+
+// lineStarts returns where marker starts on each of the want first-page lines
+// that print it, from the top of the page down. The lines print the same
+// word, so it ends at the same x exactly when it starts at the same x.
+func lineStarts(t *testing.T, pdf []byte, marker string, want int) []float64 {
+	t.Helper()
+	var xs []float64
+	for _, l := range markerLines(t, pdf, marker, want) {
+		x, _ := l.x(marker)
+		xs = append(xs, x)
 	}
 	return xs
 }
@@ -214,33 +222,53 @@ func TestFixedGridKeepsItsWidth(t *testing.T) {
 	}
 }
 
-// TestFixedRightTableKeepsItsWidth: a fixed table at bottom: 0; right: 0 is
-// 200pt wide, as its width says, and its right edge is the right edge of the
-// content box. A 200pt table in the flow starts at the left edge, so the same
-// cell word starts 512 - 200 = 312pt further right in the fixed table, which
-// sits on the 50pt bottom margin.
-func TestFixedRightTableKeepsItsWidth(t *testing.T) {
+// TestFixedRightTableKeepsItsPercentWidth: a fixed table at bottom: 0;
+// right: 0 with width: 50% is 50% of the 512pt content box, 256pt, once, and
+// its right edge is the right edge of the content box. The same table in the
+// flow starts at the left edge, so the word in its second cell starts
+// 512 - 256 = 256pt further right in the fixed table, which sits on the 50pt
+// bottom margin. The tables have a border and two cells, so they are tables,
+// not layout wrappers.
+func TestFixedRightTableKeepsItsPercentWidth(t *testing.T) {
+	src := `<html><head><style>
+		body{margin:0;padding:0;font-size:10pt}
+		@page { margin: 30pt 40pt 50pt 60pt; }
+		.foot { position: fixed; bottom: 0; right: 0; }
+	</style></head><body>
+		<table border="1" style="width:50%"><tr><td>CELLA</td><td>TABLEMARK</td></tr></table>
+		<table border="1" class="foot" style="width:50%"><tr><td>CELLA</td><td>TABLEMARK</td></tr></table>
+	</body></html>`
+	pdf := renderDocument(t, src)
+	xs := lineStarts(t, pdf, "TABLEMARK", 2)
+	if flow, fixed := xs[0], xs[1]; math.Abs(fixed-flow-256) > 0.5 {
+		t.Errorf("TABLEMARK starts at x=%.1f in the flow table and at x=%.1f in the fixed table, want 256pt apart", flow, fixed)
+	}
+	if y := markerLines(t, pdf, "TABLEMARK", 2)[1].y; y < 50 || y > 50+25 {
+		t.Errorf("fixed TABLEMARK baseline at y=%.1f, want just above the bottom margin at y=50", y)
+	}
+}
+
+// TestFixedRightLayoutTableKeepsItsWidth: a borderless table with one cell is
+// a layout wrapper, and its cell prints as block flow. Fixed at bottom: 0;
+// right: 0 with width: 200pt, that flow is 200pt wide and ends at the right
+// edge of the content box, so the same word starts 512 - 200 = 312pt further
+// right than in the same table in the flow.
+func TestFixedRightLayoutTableKeepsItsWidth(t *testing.T) {
 	src := `<html><head><style>
 		body{margin:0;padding:0;font-size:10pt}
 		@page { margin: 30pt 40pt 50pt 60pt; }
 		.foot { position: fixed; bottom: 0; right: 0; width: 200pt; }
 	</style></head><body>
-		<table style="width:200pt"><tr><td>TABLEMARK</td></tr></table>
-		<table class="foot"><tr><td>TABLEMARK</td></tr></table>
+		<table style="width:200pt"><tr><td>WRAPMARK</td></tr></table>
+		<table class="foot"><tr><td>WRAPMARK</td></tr></table>
 	</body></html>`
 	pdf := renderDocument(t, src)
-	xs := lineStarts(t, pdf, "TABLEMARK", 2)
+	xs := lineStarts(t, pdf, "WRAPMARK", 2)
 	if flow, fixed := xs[0], xs[1]; math.Abs(fixed-flow-312) > 0.5 {
-		t.Errorf("TABLEMARK starts at x=%.1f in the flow table and at x=%.1f in the fixed table, want 312pt apart", flow, fixed)
+		t.Errorf("WRAPMARK starts at x=%.1f in the flow and at x=%.1f in the fixed box, want 312pt apart", flow, fixed)
 	}
-	lowest := math.Inf(1)
-	for _, l := range printedLines(t, pdf) {
-		if l.page == 0 && l.text == "TABLEMARK" {
-			lowest = min(lowest, l.y)
-		}
-	}
-	if lowest < 50 || lowest > 50+25 {
-		t.Errorf("fixed TABLEMARK baseline at y=%.1f, want just above the bottom margin at y=50", lowest)
+	if y := markerLines(t, pdf, "WRAPMARK", 2)[1].y; y < 50 || y > 50+25 {
+		t.Errorf("fixed WRAPMARK baseline at y=%.1f, want just above the bottom margin at y=50", y)
 	}
 }
 

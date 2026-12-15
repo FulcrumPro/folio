@@ -1975,7 +1975,7 @@ func (c *converter) convertElement(n *html.Node, parentStyle computedStyle) []la
 				// A fixed box is measured from the page content box.
 				fixed := style.Position == "fixed"
 				if fixed && style.Width != nil {
-					e = fixedWidthBox(e, cssLengthToUnitValue(style.Width, c.containerWidth, style.FontSize), n.DataAtom == atom.Table)
+					e = fixedWidthBox(e, cssLengthToUnitValue(style.Width, c.containerWidth, style.FontSize))
 				}
 				item := AbsoluteItem{
 					Element:    e,

@@ -4,8 +4,9 @@
 package fulcrum
 
 import (
+	"cmp"
 	"math"
-	"strings"
+	"slices"
 	"testing"
 )
 
@@ -19,21 +20,26 @@ import (
 // margin: 0.45in } }`, and the v3 documents print their footer with
 // `.page-ender { position: fixed; width: 95% }`.
 
-// lineEnd returns where the first-page line that prints only marker ends. A
-// kerned word is drawn as several spans, so the line's spans are joined.
-func lineEnd(t *testing.T, pdf []byte, marker string) float64 {
+// lineStarts returns where each first-page line that prints only marker
+// starts, from the top of the page down. The lines print the same word, so
+// they end at the same x exactly when they start at the same x.
+func lineStarts(t *testing.T, pdf []byte, marker string, want int) []float64 {
 	t.Helper()
-	l := markerLine(t, printedLines(t, pdf), 0, marker)
-	if l.text != marker {
-		t.Fatalf("%s shares its line: %q", marker, l.text)
-	}
-	end := math.Inf(-1)
-	for _, s := range pageSpans(t, pdf) {
-		if math.Abs(s.Y-l.y) < 0.01 && strings.TrimSpace(s.Text) != "" {
-			end = max(end, s.X+s.Width)
+	var lines []printedLine
+	for _, l := range printedLines(t, pdf) {
+		if l.page == 0 && l.text == marker {
+			lines = append(lines, l)
 		}
 	}
-	return end
+	if len(lines) != want {
+		t.Fatalf("%d lines print only %s on page 1, want %d", len(lines), marker, want)
+	}
+	slices.SortFunc(lines, func(a, b printedLine) int { return cmp.Compare(b.y, a.y) })
+	xs := make([]float64, len(lines))
+	for i, l := range lines {
+		xs[i], _ = l.x(marker)
+	}
+	return xs
 }
 
 // markerLine returns the first printed line on page that holds marker.
@@ -50,10 +56,10 @@ func markerLine(t *testing.T, lines []printedLine, page int, marker string) prin
 
 // TestFixedTopLeftMeasuresFromContentBox: a fixed box at top: 0; left: 0 starts
 // at the top-left corner of the content box, and its width: 100% is the
-// content width, so right-aligned text inside it ends where right-aligned text
-// in the flow ends. The @page rule sits inside @media print, as in the
-// traveler, and its margins differ on every side: 30pt top, 40pt right, 50pt
-// bottom, 60pt left. The content box of the 612 x 792pt page starts at x = 60
+// content width, so a right-aligned word inside it starts where the same
+// right-aligned word in the flow starts. The @page rule sits inside @media
+// print, as in the traveler, and its margins differ on every side: 30pt top,
+// 40pt right, 50pt bottom, 60pt left. The content box of the 612 x 792pt page starts at x = 60
 // and its top is at y = 762.
 func TestFixedTopLeftMeasuresFromContentBox(t *testing.T) {
 	const (
@@ -68,9 +74,9 @@ func TestFixedTopLeftMeasuresFromContentBox(t *testing.T) {
 		}
 		.end { text-align: right; }
 	</style></head><body>
-		<div class="head"><div>HEADLEFT</div><div class="end">HEADRIGHT</div></div>
+		<div class="head"><div>HEADLEFT</div><div class="end">ENDMARK</div></div>
 		<div style="height:100pt"></div>
-		<div class="end">BODYRIGHT</div>
+		<div class="end">ENDMARK</div>
 	</body></html>`
 	pdf := renderDocument(t, src)
 
@@ -83,16 +89,18 @@ func TestFixedTopLeftMeasuresFromContentBox(t *testing.T) {
 		t.Errorf("HEADLEFT baseline at y=%.1f, want just below the top margin at y=%.0f", left.y, contentTop)
 	}
 
-	head, body := lineEnd(t, pdf, "HEADRIGHT"), lineEnd(t, pdf, "BODYRIGHT")
-	if head < body-0.5 || head > body+0.5 {
-		t.Errorf("HEADRIGHT ends at x=%.1f, BODYRIGHT at x=%.1f: width: 100%% of the fixed box is not the content width", head, body)
+	xs := lineStarts(t, pdf, "ENDMARK", 2)
+	if head, body := xs[0], xs[1]; math.Abs(head-body) > 0.5 {
+		t.Errorf("ENDMARK starts at x=%.1f in the fixed box and at x=%.1f in the flow: width: 100%% of the fixed box is not the content width", head, body)
 	}
 }
 
 // TestFixedPercentWidthResolvesOnce: a fixed box's percentage width resolves
 // once, against the content width, as the same width does in the flow. The
-// fixed box and the flow box are both 95% wide, like the v3 .page-ender, so
-// right-aligned text in each ends at the same x.
+// fixed box and the first flow box are both 95% wide, like the v3
+// .page-ender, so the same right-aligned word starts at the same x in each.
+// The second flow box is as wide as the content box, 512pt, so the word in it
+// starts 5% of 512pt = 25.6pt further right.
 func TestFixedPercentWidthResolvesOnce(t *testing.T) {
 	src := `<html><head><style>
 		body{margin:0;padding:0;font-size:10pt}
@@ -100,14 +108,18 @@ func TestFixedPercentWidthResolvesOnce(t *testing.T) {
 		.foot { position: fixed; top: 0; left: 0; width: 95%; }
 		.end { text-align: right; }
 	</style></head><body>
-		<div class="foot"><div class="end">FIXEDEND</div></div>
+		<div class="foot"><div class="end">ENDMARK</div></div>
 		<div style="height:100pt"></div>
-		<div style="width:95%"><div class="end">FLOWEND</div></div>
+		<div style="width:95%"><div class="end">ENDMARK</div></div>
+		<div class="end">ENDMARK</div>
 	</body></html>`
-	pdf := renderDocument(t, src)
-	fixed, flow := lineEnd(t, pdf, "FIXEDEND"), lineEnd(t, pdf, "FLOWEND")
-	if fixed < flow-0.5 || fixed > flow+0.5 {
-		t.Errorf("FIXEDEND ends at x=%.1f, FLOWEND at x=%.1f: the fixed box is not 95%% of the content width", fixed, flow)
+	xs := lineStarts(t, renderDocument(t, src), "ENDMARK", 3)
+	fixed, flow95, flow100 := xs[0], xs[1], xs[2]
+	if math.Abs(fixed-flow95) > 0.5 {
+		t.Errorf("ENDMARK starts at x=%.1f in the fixed box and at x=%.1f in the 95%% flow box: the fixed box is not 95%% of the content width", fixed, flow95)
+	}
+	if math.Abs(flow100-fixed-25.6) > 0.5 {
+		t.Errorf("ENDMARK starts at x=%.1f in the fixed box and at x=%.1f in the full-width flow box, want 25.6pt apart", fixed, flow100)
 	}
 }
 

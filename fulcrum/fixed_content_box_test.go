@@ -228,11 +228,13 @@ func TestFixedGridKeepsItsWidth(t *testing.T) {
 // flow starts at the left edge, so the word in its second cell starts
 // 512 - 256 = 256pt further right in the fixed table, which sits on the 50pt
 // bottom margin. The tables have a border and two cells, so they are tables,
-// not layout wrappers.
+// not layout wrappers. Their borders collapse, so no cell spacing narrows the
+// width their minimum resolves against.
 func TestFixedRightTableKeepsItsPercentWidth(t *testing.T) {
 	src := `<html><head><style>
 		body{margin:0;padding:0;font-size:10pt}
 		@page { margin: 30pt 40pt 50pt 60pt; }
+		table { border-collapse: collapse; }
 		.foot { position: fixed; bottom: 0; right: 0; }
 	</style></head><body>
 		<table border="1" style="width:50%"><tr><td>CELLA</td><td>TABLEMARK</td></tr></table>

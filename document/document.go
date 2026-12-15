@@ -64,6 +64,8 @@ type absoluteElement struct {
 	zIndex         int
 	fixed          bool // render on every page (position: fixed)
 	bottomAnchored bool
+	contentBox     bool
+	widthUnit      *layout.UnitValue
 }
 
 // Document is the top-level API for building a PDF.
@@ -313,6 +315,8 @@ func (d *Document) AddAbsoluteWithOpts(e layout.Element, x, y, width float64, op
 		pageIndex: opts.PageIndex, rightAligned: opts.RightAligned, zIndex: opts.ZIndex,
 		fixed:          opts.Fixed,
 		bottomAnchored: opts.BottomAnchored,
+		contentBox:     opts.ContentBox,
+		widthUnit:      opts.WidthUnit,
 	})
 }
 
@@ -415,6 +419,8 @@ func (d *Document) buildAllPages(ctx context.Context) (all []*Page, structTags [
 				PageIndex:      a.pageIndex,
 				Fixed:          a.fixed,
 				BottomAnchored: a.bottomAnchored,
+				ContentBox:     a.contentBox,
+				WidthUnit:      a.widthUnit,
 			})
 		}
 		results, rerr := r.RenderContext(ctx)

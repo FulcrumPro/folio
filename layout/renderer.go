@@ -80,6 +80,8 @@ type absoluteItem struct {
 	zIndex         int     // negative = render behind normal flow content
 	fixed          bool    // position: fixed — draw on every page
 	bottomAnchored bool    // y is the desired BOTTOM edge of the element; final Y = item.y + elementHeight (CSS `bottom:` positioning)
+	contentBox     bool    // x and y are offsets from the page content box; see AbsoluteOpts.ContentBox
+	widthUnit      *UnitValue
 }
 
 // StructTagInfo records a structure tag emitted during rendering.
@@ -450,6 +452,21 @@ type AbsoluteOpts struct {
 	PageIndex      int  // -1 = last page
 	Fixed          bool // position: fixed — draw on every page
 	BottomAnchored bool // y is the desired bottom edge of the element (CSS `bottom:` positioning); the renderer adds the element's measured height before drawing so the bottom edge lands at y, not the top
+
+	// ContentBox measures the element from the content box of each page it
+	// is drawn on, the area inside that page's margins, as a browser places
+	// a position: fixed box when it prints. x is the offset from the content
+	// box's left edge, or from its right edge when RightAligned. y is the
+	// offset down from its top edge, or up from its bottom edge when
+	// BottomAnchored. The element is laid out against the content box: a
+	// zero width and WidthUnit resolve against the content width, and
+	// heights against the content height.
+	ContentBox bool
+
+	// WidthUnit, when set, is the layout width and overrides width. It
+	// resolves against the content width under ContentBox, else against the
+	// page width.
+	WidthUnit *UnitValue
 }
 
 // AddAbsolute places an element at the given (x, y) coordinates on the
@@ -470,6 +487,8 @@ func (r *Renderer) AddAbsoluteWithOpts(e Element, x, y, width float64, opts Abso
 		elem: e, x: x, y: y, width: width,
 		pageIndex: opts.PageIndex, rightAligned: opts.RightAligned, zIndex: opts.ZIndex, fixed: opts.Fixed,
 		bottomAnchored: opts.BottomAnchored,
+		contentBox:     opts.ContentBox,
+		widthUnit:      opts.WidthUnit,
 	})
 }
 

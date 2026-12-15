@@ -136,10 +136,13 @@ func renderHTML(_ js.Value, args []js.Value) any {
 	// Add absolutely positioned elements (position: absolute/fixed).
 	for _, abs := range result.Absolutes {
 		doc.AddAbsoluteWithOpts(abs.Element, abs.X, abs.Y, abs.Width, layout.AbsoluteOpts{
-			RightAligned: abs.RightAligned,
-			ZIndex:       abs.ZIndex,
-			PageIndex:    -1,
-			Fixed:        abs.Fixed,
+			RightAligned:   abs.RightAligned,
+			ZIndex:         abs.ZIndex,
+			PageIndex:      -1,
+			Fixed:          abs.Fixed,
+			BottomAnchored: abs.BottomAnchored,
+			ContentBox:     abs.ContentBox,
+			WidthUnit:      abs.WidthUnit,
 		})
 	}
 

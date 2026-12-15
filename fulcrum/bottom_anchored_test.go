@@ -2,7 +2,25 @@ package fulcrum
 
 import (
 	"testing"
+
+	"github.com/carlos7ags/folio/tmpl"
 )
+
+// renderDocument lays src out as FulcrumProduct's pdfrender does, through
+// tmpl.ConvertDocument with its default US Letter page and 36pt margins, and
+// returns the PDF. @page rules in src replace the margins.
+func renderDocument(t *testing.T, src string) []byte {
+	t.Helper()
+	doc, err := tmpl.ConvertDocument(src, nil)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	pdf, err := doc.ToBytes()
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	return pdf
+}
 
 // TestBottomAnchoredAbsolutePosition pins the v0.7.1-fulcrum.8 patch:
 // CSS `position: fixed; bottom: 0` (and the absolute equivalent) must
@@ -23,31 +41,38 @@ import (
 // element's measured height to the requested Y before drawing so
 // the bottom edge lands at Y instead of the top.
 //
-// We observe the fix by rendering a `<div style="position:fixed;
-// bottom:0">FOOTER</div>` and asserting its rendered Y is at or
-// near the page bottom (between 0 and 30pt) rather than negative.
+// Since v0.9.1-fulcrum.44 a fixed box is measured from the page content
+// box, as Chrome prints it, so `bottom: 0` puts the bottom edge on the
+// bottom margin (40pt here) and the box starts at the left margin.
 func TestBottomAnchoredAbsolutePosition(t *testing.T) {
+	const margin = 40.0
 	src := `<html><head><style>
+		@page { margin: 40pt; }
 		.foot { position: fixed; bottom: 0; }
 	</style></head><body>
 		<p>main content</p>
 		<div class="foot">FOOTER</div>
 	</body></html>`
-	pdf, err := renderHTMLToPDF(src)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
+	pdf := renderDocument(t, src)
 	y := findTextY(pdf, "FOOTER")
 	if y < 0 {
 		t.Fatalf("'FOOTER' not found in rendered PDF — element was dropped from output")
 	}
-	// PDF Y is bottom-up; bottom: 0 should place the element near Y=0
-	// (positive but small, accounting for the font baseline within the
-	// element's box). Pre-patch, the element drew at Y≈-10pt. Allow
-	// some slack on the upper bound for font metrics + padding while
-	// catching anything that drifts back into negative or off-page.
-	if y < 0 || y > 30 {
-		t.Errorf("'FOOTER' rendered at Y=%.1fpt; expected 0–30pt for bottom-anchored positioning. Negative Y means the element is below the page bottom (the bug we're fixing); a high Y means bottom-anchoring isn't being applied.",
-			y)
+	// PDF Y is bottom-up; bottom: 0 should place the element just above the
+	// bottom margin (accounting for the font baseline within the element's
+	// box). Before fulcrum.8 the element drew 10pt below the margin; before
+	// fulcrum.44 it drew between 0 and 30pt, measured from the page edge.
+	if y < margin || y > margin+30 {
+		t.Errorf("'FOOTER' rendered at Y=%.1fpt; expected %.0f–%.0fpt, bottom-anchored on the %.0fpt bottom margin. Y below %.0f means the box is measured from the page edge or is not bottom-anchored.",
+			y, margin, margin+30, margin, margin)
+	}
+	x := -1.0
+	for _, l := range printedLines(t, pdf) {
+		if lx, ok := l.x("FOOTER"); ok {
+			x = lx
+		}
+	}
+	if !near(x, margin) {
+		t.Errorf("'FOOTER' starts at x=%.1f, want the %.0fpt left margin", x, margin)
 	}
 }

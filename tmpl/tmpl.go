@@ -396,6 +396,8 @@ func buildDocumentFromResult(result *foliohtml.ConvertResult, opts *Options) *do
 			ZIndex:         abs.ZIndex,
 			PageIndex:      -1,
 			Fixed:          abs.Fixed,
+			ContentBox:     abs.ContentBox,
+			WidthUnit:      abs.WidthUnit,
 		})
 	}
 

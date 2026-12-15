@@ -115,7 +115,7 @@ func (f *Float) PlanLayout(area LayoutArea) LayoutPlan {
 // takes the whole container width and leaves no room beside it.
 func (f *Float) contentArea(area LayoutArea) LayoutArea {
 	d, ok := f.content.(*Div)
-	if !ok || !d.hasAutoWidth() || !measurableTree(d) {
+	if !ok || !d.HasAutoWidth() || !measurableTree(d) {
 		return area
 	}
 	// MinWidth and MaxWidth measure the border box, but an auto-width Div

@@ -193,6 +193,57 @@ func TestFixedPercentOffsetsMeasureFromContentBox(t *testing.T) {
 	}
 }
 
+// TestFixedGridKeepsItsWidth: a fixed grid is not a Div, and its width: 200pt
+// still holds. Its two 1fr columns are 100pt wide each, from the left edge of
+// the content box at x = 60.
+func TestFixedGridKeepsItsWidth(t *testing.T) {
+	src := `<html><head><style>
+		body{margin:0;padding:0;font-size:10pt}
+		@page { margin: 30pt 40pt 50pt 60pt; }
+		.grid { position: fixed; top: 0; left: 0; width: 200pt; display: grid; grid-template-columns: 1fr 1fr; }
+	</style></head><body>
+		<div class="grid"><div>GRIDA</div><div>GRIDB</div></div>
+		<div style="height:100pt"></div>
+		<p>BODYTEXT</p>
+	</body></html>`
+	lines := printedLines(t, renderDocument(t, src))
+	for marker, want := range map[string]float64{"GRIDA": 60, "GRIDB": 160} {
+		if x, _ := markerLine(t, lines, 0, marker).x(marker); !near(x, want) {
+			t.Errorf("%s starts at x=%.1f, want %.0f", marker, x, want)
+		}
+	}
+}
+
+// TestFixedRightTableKeepsItsWidth: a fixed table at bottom: 0; right: 0 is
+// 200pt wide, as its width says, and its right edge is the right edge of the
+// content box. A 200pt table in the flow starts at the left edge, so the same
+// cell word starts 512 - 200 = 312pt further right in the fixed table, which
+// sits on the 50pt bottom margin.
+func TestFixedRightTableKeepsItsWidth(t *testing.T) {
+	src := `<html><head><style>
+		body{margin:0;padding:0;font-size:10pt}
+		@page { margin: 30pt 40pt 50pt 60pt; }
+		.foot { position: fixed; bottom: 0; right: 0; width: 200pt; }
+	</style></head><body>
+		<table style="width:200pt"><tr><td>TABLEMARK</td></tr></table>
+		<table class="foot"><tr><td>TABLEMARK</td></tr></table>
+	</body></html>`
+	pdf := renderDocument(t, src)
+	xs := lineStarts(t, pdf, "TABLEMARK", 2)
+	if flow, fixed := xs[0], xs[1]; math.Abs(fixed-flow-312) > 0.5 {
+		t.Errorf("TABLEMARK starts at x=%.1f in the flow table and at x=%.1f in the fixed table, want 312pt apart", flow, fixed)
+	}
+	lowest := math.Inf(1)
+	for _, l := range printedLines(t, pdf) {
+		if l.page == 0 && l.text == "TABLEMARK" {
+			lowest = min(lowest, l.y)
+		}
+	}
+	if lowest < 50 || lowest > 50+25 {
+		t.Errorf("fixed TABLEMARK baseline at y=%.1f, want just above the bottom margin at y=50", lowest)
+	}
+}
+
 // TestAbsoluteInPositionedAncestorUnchanged is a control: position: absolute
 // inside a positioned ancestor is placed against the ancestor, so left: 10pt
 // puts it 10pt right of the ancestor's text.

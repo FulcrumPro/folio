@@ -80,6 +80,27 @@ func percentOffset(l *cssLength, fontSize float64) *layout.UnitValue {
 	return &u
 }
 
+// fixedWidthBox returns e with the CSS width w of a fixed box, so the width
+// resolves once against the content box it is laid out in. A Div with its
+// own width keeps it; any other element is wrapped in a Div of width w. The
+// table of a fixed <table>, which takes its CSS width as a minimum, fills the
+// wrapper.
+func fixedWidthBox(e layout.Element, w layout.UnitValue, isTable bool) layout.Element {
+	if d, ok := e.(*layout.Div); ok && !d.HasAutoWidth() {
+		return e
+	}
+	if isTable {
+		inner := e
+		if d, ok := e.(*layout.Div); ok && len(d.Children()) == 1 {
+			inner = d.Children()[0]
+		}
+		if t, ok := inner.(*layout.Table); ok {
+			t.SetMinWidthUnit(layout.Pct(100))
+		}
+	}
+	return layout.NewDiv().Add(e).SetWidthUnit(w)
+}
+
 // narrowContainerWidth saves the current containerWidth, narrows it based on
 // the element's padding/border/width, and returns a restore function.
 //

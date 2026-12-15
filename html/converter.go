@@ -599,7 +599,8 @@ type AbsoluteItem struct {
 	// places a fixed box when it prints: X from its left edge (its right
 	// edge when RightAligned), Y down from its top edge (up from its bottom
 	// edge when BottomAnchored). Width is 0: the element is laid out at the
-	// content width and resolves its own CSS width against it.
+	// content width, and its CSS width is a Div width that resolves against
+	// it.
 	ContentBox bool
 	// XUnit and YUnit hold a ContentBox item's percentage offsets, which
 	// resolve against the content box at layout (X and Y hold them resolved
@@ -1973,6 +1974,9 @@ func (c *converter) convertElement(n *html.Node, parentStyle computedStyle) []la
 				// No positioned ancestor — fall back to page-level absolute.
 				// A fixed box is measured from the page content box.
 				fixed := style.Position == "fixed"
+				if fixed && style.Width != nil {
+					e = fixedWidthBox(e, cssLengthToUnitValue(style.Width, c.containerWidth, style.FontSize), n.DataAtom == atom.Table)
+				}
 				item := AbsoluteItem{
 					Element:    e,
 					Fixed:      fixed,

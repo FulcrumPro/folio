@@ -81,6 +81,7 @@ type absoluteItem struct {
 	fixed          bool    // position: fixed — draw on every page
 	bottomAnchored bool    // y is the desired BOTTOM edge of the element; final Y = item.y + elementHeight (CSS `bottom:` positioning)
 	contentBox     bool    // x and y are offsets from the page content box; see AbsoluteOpts.ContentBox
+	xUnit, yUnit   *UnitValue
 }
 
 // StructTagInfo records a structure tag emitted during rendering.
@@ -462,6 +463,11 @@ type AbsoluteOpts struct {
 	// width (such as a Div with a percentage width) resolves it against the
 	// content width, and against the content height.
 	ContentBox bool
+
+	// XUnit and YUnit apply under ContentBox only. When set, they replace x
+	// and y with offsets that resolve at layout against the content width
+	// and the content height of each page, such as a percentage offset.
+	XUnit, YUnit *UnitValue
 }
 
 // AddAbsolute places an element at the given (x, y) coordinates on the
@@ -483,6 +489,8 @@ func (r *Renderer) AddAbsoluteWithOpts(e Element, x, y, width float64, opts Abso
 		pageIndex: opts.PageIndex, rightAligned: opts.RightAligned, zIndex: opts.ZIndex, fixed: opts.Fixed,
 		bottomAnchored: opts.BottomAnchored,
 		contentBox:     opts.ContentBox,
+		xUnit:          opts.XUnit,
+		yUnit:          opts.YUnit,
 	})
 }
 

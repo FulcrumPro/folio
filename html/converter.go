@@ -601,6 +601,11 @@ type AbsoluteItem struct {
 	// edge when BottomAnchored). Width is 0: the element is laid out at the
 	// content width and resolves its own CSS width against it.
 	ContentBox bool
+	// XUnit and YUnit hold a ContentBox item's percentage offsets, which
+	// resolve against the content box at layout (X and Y hold them resolved
+	// against the page); nil for an offset in absolute units. A consumer
+	// passes them on as layout.AbsoluteOpts.XUnit and YUnit.
+	XUnit, YUnit *layout.UnitValue
 }
 
 // ConvertFull parses an HTML string and returns both normal-flow elements
@@ -1972,6 +1977,16 @@ func (c *converter) convertElement(n *html.Node, parentStyle computedStyle) []la
 					Element:    e,
 					Fixed:      fixed,
 					ContentBox: fixed,
+				}
+				if fixed {
+					item.XUnit = percentOffset(style.Left, style.FontSize)
+					if style.Left == nil {
+						item.XUnit = percentOffset(style.Right, style.FontSize)
+					}
+					item.YUnit = percentOffset(style.Top, style.FontSize)
+					if style.Top == nil {
+						item.YUnit = percentOffset(style.Bottom, style.FontSize)
+					}
 				}
 				if style.Left != nil {
 					item.X = style.Left.toPoints(cbWidth, style.FontSize)

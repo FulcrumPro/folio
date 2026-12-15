@@ -524,6 +524,12 @@ func (r *Renderer) drawAbsoluteOnPage(pages []PageResult, item absoluteItem, pag
 		m = r.marginsForPage(pageIdx)
 		boxW = r.pageWidth - m.Left - m.Right
 		boxH = r.pageHeight - m.Top - m.Bottom
+		if item.xUnit != nil {
+			item.x = item.xUnit.Resolve(boxW)
+		}
+		if item.yUnit != nil {
+			item.y = item.yUnit.Resolve(boxH)
+		}
 	}
 
 	layoutWidth := item.width

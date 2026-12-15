@@ -149,6 +149,8 @@ func htmlToDocument(htmlStr string, pageWidth, pageHeight float64) (*document.Do
 			Fixed:          abs.Fixed,
 			BottomAnchored: abs.BottomAnchored,
 			ContentBox:     abs.ContentBox,
+			XUnit:          abs.XUnit,
+			YUnit:          abs.YUnit,
 		})
 	}
 

@@ -138,6 +138,43 @@ func TestFixedBoxFollowsEachPageMargins(t *testing.T) {
 	}
 }
 
+// TestFixedPercentOffsetsMeasureFromContentBox: a fixed box's percentage
+// offsets resolve against the content box, the box they place it in. With
+// margins of 30pt top, 40pt right, 50pt bottom and 60pt left, the content box
+// is 512 x 712pt, from x = 60 and y = 50 to y = 762. top: 50%; left: 50% puts
+// the box's top-left corner at x = 60 + 256 = 316, y = 762 - 356 = 406.
+// right: 25%; bottom: 25% puts a 100pt box's left edge at x = 572 - 128 - 100
+// = 344 and its bottom edge at y = 50 + 178 = 228.
+func TestFixedPercentOffsetsMeasureFromContentBox(t *testing.T) {
+	src := `<html><head><style>
+		body{margin:0;padding:0;font-size:10pt}
+		@page { margin: 30pt 40pt 50pt 60pt; }
+		.tl { position: fixed; top: 50%; left: 50%; }
+		.br { position: fixed; right: 25%; bottom: 25%; width: 100pt; }
+	</style></head><body>
+		<div class="tl">PCTTOPLEFT</div>
+		<div class="br">PCTBOTRIGHT</div>
+		<p>BODYTEXT</p>
+	</body></html>`
+	lines := printedLines(t, renderDocument(t, src))
+
+	tl := markerLine(t, lines, 0, "PCTTOPLEFT")
+	if x, _ := tl.x("PCTTOPLEFT"); !near(x, 316) {
+		t.Errorf("PCTTOPLEFT starts at x=%.1f, want 316", x)
+	}
+	if tl.y > 406 || tl.y < 406-15 {
+		t.Errorf("PCTTOPLEFT baseline at y=%.1f, want just below y=406", tl.y)
+	}
+
+	br := markerLine(t, lines, 0, "PCTBOTRIGHT")
+	if x, _ := br.x("PCTBOTRIGHT"); !near(x, 344) {
+		t.Errorf("PCTBOTRIGHT starts at x=%.1f, want 344", x)
+	}
+	if br.y < 228 || br.y > 228+15 {
+		t.Errorf("PCTBOTRIGHT baseline at y=%.1f, want just above y=228", br.y)
+	}
+}
+
 // TestAbsoluteInPositionedAncestorUnchanged is a control: position: absolute
 // inside a positioned ancestor is placed against the ancestor, so left: 10pt
 // puts it 10pt right of the ancestor's text.

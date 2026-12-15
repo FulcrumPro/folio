@@ -142,6 +142,8 @@ func renderHTML(_ js.Value, args []js.Value) any {
 			Fixed:          abs.Fixed,
 			BottomAnchored: abs.BottomAnchored,
 			ContentBox:     abs.ContentBox,
+			XUnit:          abs.XUnit,
+			YUnit:          abs.YUnit,
 		})
 	}
 

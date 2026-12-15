@@ -527,9 +527,6 @@ func (r *Renderer) drawAbsoluteOnPage(pages []PageResult, item absoluteItem, pag
 	}
 
 	layoutWidth := item.width
-	if item.widthUnit != nil {
-		layoutWidth = item.widthUnit.Resolve(boxW)
-	}
 	if layoutWidth <= 0 {
 		layoutWidth = defaultWidth
 		if item.contentBox {

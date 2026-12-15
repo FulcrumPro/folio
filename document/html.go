@@ -154,7 +154,6 @@ func (d *Document) AddConvertResult(result *foliohtml.ConvertResult) error {
 			fixed:          abs.Fixed,
 			bottomAnchored: abs.BottomAnchored,
 			contentBox:     abs.ContentBox,
-			widthUnit:      abs.WidthUnit,
 		})
 	}
 

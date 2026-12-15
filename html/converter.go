@@ -593,15 +593,14 @@ type AbsoluteItem struct {
 	BottomAnchored bool // true when CSS used `bottom:` to position the element — Y refers to the BOTTOM edge of the laid-out element, not the top
 	ZIndex         int  // z-index: negative = render behind normal flow
 
-	// ContentBox is set for position: fixed. X and Y are then CSS offsets
-	// from the content box of each page, inside the page margins, as a
-	// browser places a fixed box when it prints: X from its left edge (its
-	// right edge when RightAligned), Y down from its top edge (up from its
-	// bottom edge when BottomAnchored). See layout.AbsoluteOpts.ContentBox.
+	// ContentBox is set for position: fixed, and a consumer must pass it on
+	// as layout.AbsoluteOpts.ContentBox. X and Y are then CSS offsets from
+	// the content box of each page, inside the page margins, as a browser
+	// places a fixed box when it prints: X from its left edge (its right
+	// edge when RightAligned), Y down from its top edge (up from its bottom
+	// edge when BottomAnchored). Width is 0: the element is laid out at the
+	// content width and resolves its own CSS width against it.
 	ContentBox bool
-	// WidthUnit is the CSS width of a ContentBox element, resolved against
-	// the page content width at layout; nil when the element has no width.
-	WidthUnit *layout.UnitValue
 }
 
 // ConvertFull parses an HTML string and returns both normal-flow elements
@@ -1997,12 +1996,8 @@ func (c *converter) convertElement(n *html.Node, parentStyle computedStyle) []la
 					item.Y = style.Bottom.toPoints(cbHeight, style.FontSize)
 					item.BottomAnchored = true
 				}
-				if style.Width != nil {
+				if style.Width != nil && !fixed {
 					item.Width = style.Width.toPoints(cbWidth, style.FontSize)
-					if fixed {
-						w := cssLengthToUnitValue(style.Width, cbWidth, style.FontSize)
-						item.WidthUnit = &w
-					}
 				}
 				item.ZIndex = style.ZIndex
 				c.absolutes = append(c.absolutes, item)

@@ -930,6 +930,14 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 		case !inRow:
 			continue
 		case plan.Status == LayoutFull:
+			if elem := g.children[cell.childIdx]; len(rest) > 0 && g.stretches(cell) && emptyBox(elem) != nil {
+				// The cell's box goes on with the row, so it is open here.
+				g.children[cell.childIdx] = openBelow(elem)
+				plan = g.children[cell.childIdx].PlanLayout(LayoutArea{Width: g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths)), Height: max(room, plan.Consumed)})
+				plan = g.stretchedCellPlan(cell, plan, partH, colWidths)
+				g.children[cell.childIdx] = elem
+				break
+			}
 			plan = g.stretchedCellPlan(cell, plan, partH, colWidths)
 		}
 		placedCells = append(placedCells, cell)

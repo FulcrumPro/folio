@@ -174,8 +174,9 @@ func (r *Renderer) renderWithPlans() []PageResult {
 
 		availWidth, leftOffset := effectiveWidth()
 		area := LayoutArea{
-			Width:  availWidth,
-			Height: remainingHeight,
+			Width:    availWidth,
+			Height:   remainingHeight,
+			Fragment: true,
 		}
 
 		plan := elem.PlanLayout(area)

@@ -17,9 +17,9 @@ type LayoutArea struct {
 	Force bool
 
 	// Fragment is set when the caller continues each part of the element
-	// that did not fit in place on the next page (a grid row split inside
-	// its cells), so a row flex may split its items instead of moving whole.
-	// A box passes it to its children.
+	// that did not fit in place on the next page (the page flow, a grid row
+	// split inside its cells), so a row flex may split its items instead of
+	// moving whole. A box passes it to its children.
 	Fragment bool
 }
 
@@ -52,6 +52,21 @@ func emptyBox(elem Element) Element {
 		return e.emptyContinuation()
 	}
 	return nil
+}
+
+// openBelow returns elem drawn with its box open at the bottom, for a stretched
+// box whose empty part continues on the next page (see emptyBox). It lays out
+// as elem does.
+func openBelow(elem Element) Element {
+	switch e := elem.(type) {
+	case *Div:
+		c := *e
+		c.openBottom = true
+		return &c
+	case *Flex:
+		return e.openBelow()
+	}
+	return elem
 }
 
 // splitsKeptTogether reports whether plan splits a break-inside: avoid box.

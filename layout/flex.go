@@ -141,6 +141,14 @@ type Flex struct {
 	clipsOverflow        bool       // overflow:hidden on the box this flex fills
 	spaceAfter           float64
 	hasDefiniteCrossSize bool // true when parent constrains cross-axis (e.g. wrapper Div has explicit height)
+
+	// keepTogether (CSS break-inside: avoid) keeps the flex from splitting
+	// across pages, unless it is first on its page and still does not fit.
+	keepTogether bool
+
+	// openTop and openBottom mark a side where the box continues on the page
+	// before or after, so it draws no border there.
+	openTop, openBottom bool
 }
 
 // NewFlex creates an empty flex container.
@@ -212,6 +220,13 @@ func (f *Flex) ClearBackground() *Flex { f.background = nil; return f }
 // constrains its cross-axis (e.g. a wrapper Div with explicit height).
 // This enables cross-axis stretching even when the Flex itself has no heightUnit.
 func (f *Flex) SetDefiniteCrossSize(v bool) *Flex { f.hasDefiniteCrossSize = v; return f }
+
+// SetKeepTogether prevents the flex from splitting across pages
+// (CSS break-inside: avoid).
+func (f *Flex) SetKeepTogether(v bool) *Flex { f.keepTogether = v; return f }
+
+// KeepTogether reports whether the flex must not split across pages.
+func (f *Flex) KeepTogether() bool { return f.keepTogether }
 
 // SetSpaceBefore sets extra vertical space before the container.
 func (f *Flex) SetSpaceBefore(pts float64) *Flex { f.spaceBefore = pts; return f }
@@ -380,7 +395,7 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 	// Step 2: Partition into flex lines.
 	lines := f.partitionRowLines(basisWidths, innerWidth)
 
-	if area.Fragment && len(lines) == 1 && f.heightUnit == nil {
+	if area.Fragment && len(lines) == 1 && f.heightUnit == nil && (!f.keepTogether || area.Force) {
 		if plan, ok := f.planRowFragment(area, lines[0], innerWidth, innerHeight); ok {
 			return plan
 		}
@@ -518,7 +533,7 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 
 	consumed := f.spaceBefore + totalH + f.spaceAfter
 
-	containerBlock := f.makeContainerBlock(allChildren, totalH, area.Width)
+	containerBlock := f.makeContainerBlock(allChildren, totalH, area.Width, !allFit)
 
 	if allFit && !itemOverflowed {
 		return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}
@@ -567,7 +582,8 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 			plan = item.element.PlanLayout(LayoutArea{Width: widths[j], Height: 1e9})
 		}
 		switch {
-		case plan.Status == LayoutNothing, !area.Force && plan.Consumed > innerHeight+0.01:
+		case plan.Status == LayoutNothing,
+			!area.Force && (plan.Consumed > innerHeight+0.01 || splitsKeptTogether(item.element, plan)):
 			rest[j] = item.element
 		case plan.Status == LayoutPartial:
 			plans[j], placed[j], split = plan, true, true
@@ -594,6 +610,12 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 		}
 		plan := plans[j]
 		if plan.Status == LayoutFull {
+			if f.stretches(item) && emptyBox(item.element) != nil {
+				open := *item
+				open.element = openBelow(item.element)
+				item = &open
+				plan = item.element.PlanLayout(LayoutArea{Width: widths[j], Height: max(innerHeight, plan.Consumed)})
+			}
 			plan = f.stretchedItemPlan(item, widths[j], lineH, plan)
 		}
 		yOffset := f.computeAlignOffset(item, lineH, plan.Consumed)
@@ -629,7 +651,7 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 	return LayoutPlan{
 		Status:   LayoutPartial,
 		Consumed: consumed,
-		Blocks:   []PlacedBlock{f.makeContainerBlock(children, totalH, area.Width)},
+		Blocks:   []PlacedBlock{f.makeContainerBlock(children, totalH, area.Width, true)},
 		Overflow: f.overflowWithItems(items),
 	}, true
 }
@@ -1110,9 +1132,40 @@ func (f *Flex) overflowFrom(fittedLineCount int, lines []flexLine) *Flex {
 	return f.overflowWithItems(remaining)
 }
 
+// growingBox returns the last item of a column flex when it grows to fill the
+// column and draws a box of its own: the box reaches the end of the column, so
+// it goes on wherever the column does. It returns nil for any other flex.
+func (f *Flex) growingBox() *FlexItem {
+	if f.direction != FlexColumn || len(f.items) == 0 {
+		return nil
+	}
+	last := f.items[len(f.items)-1]
+	if last.grow <= 0 || emptyBox(last.element) == nil {
+		return nil
+	}
+	return last
+}
+
+// openBelow returns the flex with its box, and the box that reaches its end,
+// open at the bottom.
+func (f *Flex) openBelow() *Flex {
+	c := *f
+	c.openBottom = true
+	if last := f.growingBox(); last != nil {
+		open := *last
+		open.element = openBelow(last.element)
+		c.items = append(append([]*FlexItem{}, f.items[:len(f.items)-1]...), &open)
+	}
+	return &c
+}
+
 // emptyContinuation returns the flex's box with none of its content: one
-// empty item, so the box draws its background and borders and stretches.
+// empty item, so the box draws its background and borders and stretches. In a
+// column whose last item grows, that item's empty box goes on too.
 func (f *Flex) emptyContinuation() *Flex {
+	if last := f.growingBox(); last != nil {
+		return f.overflowWithItems([]*FlexItem{{element: emptyBox(last.element), grow: last.grow}})
+	}
 	return f.overflowWithItems([]*FlexItem{{element: NewDiv()}})
 }
 
@@ -1131,6 +1184,7 @@ func (f *Flex) overflowWithItems(items []*FlexItem) *Flex {
 		borders:    f.borders,
 		background: f.background,
 		spaceAfter: f.spaceAfter,
+		openTop:    true,
 	}
 }
 
@@ -1416,7 +1470,7 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 	}
 
 	consumed := f.spaceBefore + totalH + f.spaceAfter
-	containerBlock := f.makeContainerBlock(fittedBlocks, totalH, area.Width)
+	containerBlock := f.makeContainerBlock(fittedBlocks, totalH, area.Width, false)
 
 	if allFit {
 		return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}
@@ -1440,7 +1494,7 @@ func (f *Flex) columnAlignOffset(align AlignItems, innerWidth, itemWidth float64
 func (f *Flex) buildColumnResult(fittedBlocks []PlacedBlock, curY, areaWidth float64, overflowItems []*FlexItem) LayoutPlan {
 	totalH := curY + f.padding.Bottom
 	consumed := f.spaceBefore + totalH + f.spaceAfter
-	containerBlock := f.makeContainerBlock(fittedBlocks, totalH, areaWidth)
+	containerBlock := f.makeContainerBlock(fittedBlocks, totalH, areaWidth, true)
 	overflow := &Flex{
 		items:      overflowItems,
 		direction:  f.direction,
@@ -1453,14 +1507,24 @@ func (f *Flex) buildColumnResult(fittedBlocks []PlacedBlock, curY, areaWidth flo
 		borders:    f.borders,
 		background: f.background,
 		spaceAfter: f.spaceAfter,
+		openTop:    true,
 	}
 	return LayoutPlan{Status: LayoutPartial, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}, Overflow: overflow}
 }
 
 // --- Shared helpers ---
 
-// makeContainerBlock creates the wrapper PlacedBlock with background and borders.
-func (f *Flex) makeContainerBlock(children []PlacedBlock, totalH, outerWidth float64) PlacedBlock {
+// makeContainerBlock creates the wrapper PlacedBlock with background and
+// borders, without the border of a side where the flex continues on another
+// page. continues reports that the flex goes on after this part.
+func (f *Flex) makeContainerBlock(children []PlacedBlock, totalH, outerWidth float64, continues bool) PlacedBlock {
+	borders := f.borders
+	if f.openTop {
+		borders.Top = Border{}
+	}
+	if continues || f.openBottom {
+		borders.Bottom = Border{}
+	}
 	capturedFlex := f
 	capturedH := totalH
 	capturedW := outerWidth
@@ -1476,7 +1540,7 @@ func (f *Flex) makeContainerBlock(children []PlacedBlock, totalH, outerWidth flo
 				ctx.Stream.Fill()
 				ctx.Stream.RestoreState()
 			}
-			drawCellBorders(ctx.Stream, capturedFlex.borders, absX, bottomY, capturedW, capturedH)
+			drawCellBorders(ctx.Stream, borders, absX, bottomY, capturedW, capturedH)
 		},
 		Children: children,
 	}

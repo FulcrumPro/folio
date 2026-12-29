@@ -86,6 +86,7 @@ func (c *converter) convertFlex(n *html.Node, style computedStyle) []layout.Elem
 		}
 	}
 	flex.SetJustifyContent(justify)
+	flex.SetKeepTogether(style.PageBreakInside == "avoid")
 
 	// Map align-items.
 	switch style.AlignItems {

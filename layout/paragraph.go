@@ -1378,6 +1378,11 @@ func (p *Paragraph) PlanLayout(area LayoutArea) LayoutPlan {
 	if area.Height <= 0 {
 		return LayoutPlan{Status: LayoutNothing}
 	}
+	// A line drawn past the room is clipped at the page foot, so a paragraph
+	// whose first line does not fit moves to the next page.
+	if area.Fragment && !area.Force && infos[0].spaceBefore+lineHeights[0] > area.Height+0.01 {
+		return LayoutPlan{Status: LayoutNothing}
+	}
 	totalH := 0.0
 	splitIdx := len(infos)
 	for i, info := range infos {

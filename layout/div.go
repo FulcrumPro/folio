@@ -135,6 +135,10 @@ type Div struct {
 	// fixed offsets (overlayX, overlayY) from the Div's top-left,
 	// without affecting normal-flow layout.
 	overlays []overlayChild
+
+	// openTop and openBottom mark a side where the box continues on the page
+	// before or after, so it draws no border and no rounded corners there.
+	openTop, openBottom bool
 }
 
 // overlayChild is an absolutely positioned child element within a Div.
@@ -691,6 +695,11 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 	}
 	innerWidth := effectiveWidth - d.padding.Left - d.padding.Right
 	innerHeight := area.Height - d.padding.Top - d.padding.Bottom
+	if area.Fragment {
+		// The caller refuses a part taller than the room, so the space
+		// before the box counts.
+		innerHeight -= d.spaceBefore
+	}
 	if innerHeight < 0 {
 		innerHeight = 0
 	}
@@ -822,7 +831,7 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 	}
 
 	// Wrap fitted content in a container block with background + borders.
-	capturedDiv := d
+	capturedDiv := d.openAtBreaks(area.Fragment && !allFit)
 	capturedTotalH := totalH
 	capturedOuterW := effectiveWidth
 
@@ -978,9 +987,36 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 
-	return LayoutPlan{
-		Status: LayoutPartial, Consumed: consumed, Blocks: blocks, Overflow: d.continuation(overflowElements),
+	overflow := d.continuation(overflowElements)
+	if area.Fragment {
+		// The space after the box follows its last part.
+		consumed -= d.spaceAfter
+		overflow.openTop = true
+		overflow.padding.Top = 0
 	}
+	return LayoutPlan{Status: LayoutPartial, Consumed: consumed, Blocks: blocks, Overflow: overflow}
+}
+
+// openAtBreaks returns the box to draw for this part of the Div: without the
+// border and the rounded corners of a side where the box continues on another
+// page, as Chrome draws it (box-decoration-break: slice).
+func (d *Div) openAtBreaks(continues bool) *Div {
+	below := continues || d.openBottom
+	if !d.openTop && !below {
+		return d
+	}
+	c := *d
+	if d.openTop {
+		c.borders.Top = Border{}
+		c.borderRadius[0], c.borderRadius[1] = 0, 0
+		c.borderRadiusPct[0], c.borderRadiusPct[1] = 0, 0
+	}
+	if below {
+		c.borders.Bottom = Border{}
+		c.borderRadius[2], c.borderRadius[3] = 0, 0
+		c.borderRadiusPct[2], c.borderRadiusPct[3] = 0, 0
+	}
+	return &c
 }
 
 // continuation returns the box of the Div's part on the next page, holding
@@ -1008,6 +1044,7 @@ func (d *Div) continuation(elements []Element) *Div {
 // box's own width, since it has no content to size it.
 func (d *Div) emptyContinuation() *Div {
 	c := d.continuation(nil)
+	c.openTop = true
 	c.width, c.widthPct, c.widthUnit = d.width, d.widthPct, d.widthUnit
 	c.minWidth, c.minWidthUnit = d.minWidth, d.minWidthUnit
 	c.maxWidth, c.maxWidthUnit = d.maxWidth, d.maxWidthUnit

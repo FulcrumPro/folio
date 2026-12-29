@@ -39,10 +39,12 @@ func TestLinksExampleProducesValidPDF(t *testing.T) {
 	}
 }
 
-func TestLinksExampleTwoPages(t *testing.T) {
+func TestLinksExamplePageCount(t *testing.T) {
 	r := examplePDFReader(t)
-	if got := r.PageCount(); got != 2 {
-		t.Errorf("PageCount = %d, want 2 (HTML page + layout API page)", got)
+	// The footer line of the HTML page does not fit under the last list, so
+	// it prints on a page of its own.
+	if got := r.PageCount(); got != 3 {
+		t.Errorf("PageCount = %d, want 3 (HTML page, its last line, layout API page)", got)
 	}
 }
 

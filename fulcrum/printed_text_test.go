@@ -69,7 +69,7 @@ func printedLines(t *testing.T, pdf []byte) []printedLine {
 			t.Fatalf("text spans on page %d: %v", i, err)
 		}
 		v := page.VisibleBox()
-		shows, _ := pageMarks(ops, clipBox{v.X1, v.Y1, v.X2, v.Y2})
+		shows, _, _ := pageMarks(ops, clipBox{v.X1, v.Y1, v.X2, v.Y2})
 		var printed []reader.TextSpan
 		for _, s := range spans {
 			// A TJ array yields a span per string; each takes the clip
@@ -130,7 +130,7 @@ func filledPaths(t *testing.T, pdf []byte) []filledPath {
 			t.Fatalf("content ops on page %d: %v", i, err)
 		}
 		v := page.VisibleBox()
-		_, fills := pageMarks(ops, clipBox{v.X1, v.Y1, v.X2, v.Y2})
+		_, fills, _ := pageMarks(ops, clipBox{v.X1, v.Y1, v.X2, v.Y2})
 		for _, f := range fills {
 			f.page = i
 			out = append(out, f)
@@ -156,7 +156,7 @@ type textShow struct {
 // each text show with the clip in force, and each filled path with the fill
 // colour in force. Paths are reduced to their bounding boxes, which is exact
 // for the rectangles and rounded rectangles folio clips to and fills.
-func pageMarks(ops []reader.ContentOp, page clipBox) ([]textShow, []filledPath) {
+func pageMarks(ops []reader.ContentOp, page clipBox) (shows []textShow, fills, strokes []filledPath) {
 	type state struct {
 		ctm  [6]float64
 		clip clipBox
@@ -168,8 +168,6 @@ func pageMarks(ops []reader.ContentOp, page clipBox) ([]textShow, []filledPath) 
 	var path [][2]float64
 	clipping := false
 	line := identity
-	var shows []textShow
-	var fills []filledPath
 
 	num := func(op reader.ContentOp, i int) float64 {
 		v := op.Operands[i]
@@ -214,6 +212,10 @@ func pageMarks(ops []reader.ContentOp, page clipBox) ([]textShow, []filledPath) 
 				st.clip = clipBox{max(st.clip.x1, b.x1), max(st.clip.y1, b.y1), min(st.clip.x2, b.x2), min(st.clip.y2, b.y2)}
 			}
 			switch op.Operator {
+			case "S", "s":
+				if len(path) > 0 {
+					strokes = append(strokes, filledPath{box: b})
+				}
 			case "f", "F", "f*", "B", "B*", "b", "b*":
 				if len(path) > 0 {
 					fills = append(fills, filledPath{box: b, color: st.fill})
@@ -231,7 +233,7 @@ func pageMarks(ops []reader.ContentOp, page clipBox) ([]textShow, []filledPath) 
 			shows = append(shows, textShow{x: p[0], y: p[1], clip: st.clip})
 		}
 	}
-	return shows, fills
+	return shows, fills, strokes
 }
 
 // matMul returns the PDF matrix product a × b.

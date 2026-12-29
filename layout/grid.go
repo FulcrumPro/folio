@@ -60,6 +60,10 @@ type Grid struct {
 	// across pages: the renderer moves it whole to the next page, and a row
 	// splits inside its cells only when the grid is first on its page.
 	keepTogether bool
+
+	// openTop marks a grid that began on the page before, so it draws no
+	// top border.
+	openTop bool
 }
 
 // NewGrid creates an empty grid container.
@@ -267,7 +271,7 @@ func (g *Grid) planGrid(area LayoutArea) LayoutPlan {
 			totalH = g.heightUnit.Resolve(area.Height)
 		}
 		consumed := g.spaceBefore + totalH + g.spaceAfter
-		containerBlock := g.makeContainerBlock(nil, totalH, area.Width)
+		containerBlock := g.makeContainerBlock(nil, totalH, area.Width, false)
 		return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}
 	}
 
@@ -523,7 +527,7 @@ func (g *Grid) planGrid(area LayoutArea) LayoutPlan {
 	// Step 5: Position all cell blocks with alignment.
 	allChildren := g.positionCells(cells, cellPlans, colX, colWidths, rowY, rowHeights)
 
-	containerBlock := g.makeContainerBlock(allChildren, totalH, area.Width)
+	containerBlock := g.makeContainerBlock(allChildren, totalH, area.Width, false)
 
 	return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}
 }
@@ -846,7 +850,6 @@ func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 		totalH = boxHeightAtFoot(totalH, g.padding.Bottom, maxContentH)
 	}
 	consumed := g.spaceBefore + totalH + g.spaceAfter
-	containerBlock := g.makeContainerBlock(fittedChildren, totalH, area.Width)
 
 	// Build overflow Grid with remaining rows' children.
 	overflowGrid := g.continuation()
@@ -857,6 +860,7 @@ func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 		}
 		overflowGrid.addContinued(g.children[cell.childIdx], cell, overflowStartRow)
 	}
+	containerBlock := g.makeContainerBlock(fittedChildren, totalH, area.Width, len(overflowGrid.children) > 0)
 
 	if len(overflowGrid.children) == 0 {
 		return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}
@@ -909,23 +913,29 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 	force := area.Force && r == 0
 	parts := make(map[int]LayoutPlan, len(rowCells))
 	rest := make(map[int]Element, len(rowCells))
+	split, waits := false, false // a cell splits; a cell waits for the next page
 	for _, i := range rowCells {
 		cell := cells[i]
 		elem := g.children[cell.childIdx]
 		width := g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths))
-		plan := elem.PlanLayout(LayoutArea{Width: width, Height: room, Force: force, Fragment: true})
-		if force && plan.Status == LayoutNothing {
-			// First on its page, so no page has more room: draw the cell
-			// whole, past the page foot.
-			plan = elem.PlanLayout(LayoutArea{Width: width, Height: 1e9})
-		}
+		plan := planItem(elem, LayoutArea{Width: width, Height: room, Force: force, Fragment: true})
 		switch {
 		case plan.Status == LayoutNothing, !force && overflowsRoom(elem, plan, room):
-			return LayoutPlan{}, false
-		case plan.Status == LayoutPartial && plan.Overflow != nil:
-			rest[i] = plan.Overflow
+			if movesRow(elem) {
+				return LayoutPlan{}, false
+			}
+			rest[i], waits = elem, true
+			continue
+		case plan.Status == LayoutPartial:
+			split = true
+			if plan.Overflow != nil {
+				rest[i] = plan.Overflow
+			}
 		}
 		parts[i] = plan
+	}
+	if waits && !split {
+		return LayoutPlan{}, false
 	}
 
 	partH := 0.0
@@ -953,7 +963,9 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 			if elem := g.children[cell.childIdx]; len(rest) > 0 && g.stretches(cell) && hasBox(elem) {
 				// The cell's box goes on with the row, so it is open here.
 				g.children[cell.childIdx] = openBelow(elem)
-				plan = g.children[cell.childIdx].PlanLayout(LayoutArea{Width: g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths)), Height: max(room, plan.Consumed), Fragment: true})
+				if redrawn := g.children[cell.childIdx].PlanLayout(LayoutArea{Width: g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths)), Height: max(room, plan.Consumed), Fragment: true}); redrawn.Status == LayoutFull {
+					plan = redrawn
+				}
 				plan = g.stretchedCellPlan(cell, plan, partH, colWidths)
 				g.children[cell.childIdx] = elem
 				break
@@ -968,7 +980,6 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 		totalH = boxHeightAtFoot(totalH, g.padding.Bottom, maxContentH)
 	}
 	consumed := g.spaceBefore + totalH + g.spaceAfter
-	containerBlock := g.makeContainerBlock(g.positionCells(placedCells, placedPlans, colX, colWidths, rowY, heights), totalH, area.Width)
 
 	overflowGrid := g.continuation()
 	rowContinues := len(rest) > 0
@@ -985,6 +996,7 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 			}
 		}
 	}
+	containerBlock := g.makeContainerBlock(g.positionCells(placedCells, placedPlans, colX, colWidths, rowY, heights), totalH, area.Width, len(overflowGrid.children) > 0)
 	if len(overflowGrid.children) == 0 {
 		return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}, true
 	}
@@ -994,12 +1006,14 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 // continuation returns an empty grid with this grid's columns, gaps, box
 // styles and alignment, to hold the rows that continue on the next page.
 func (g *Grid) continuation() *Grid {
+	padding := g.padding
+	padding.Top = 0
 	return &Grid{
 		templateCols:   g.templateCols,
 		autoRows:       g.autoRows, // explicit rows are not carried forward
 		rowGap:         g.rowGap,
 		colGap:         g.colGap,
-		padding:        g.padding,
+		padding:        padding,
 		borders:        g.borders,
 		background:     g.background,
 		spaceAfter:     g.spaceAfter,
@@ -1007,6 +1021,7 @@ func (g *Grid) continuation() *Grid {
 		alignItems:     g.alignItems,
 		justifyContent: g.justifyContent,
 		alignContent:   g.alignContent,
+		openTop:        true,
 	}
 }
 
@@ -1254,7 +1269,14 @@ func (g *Grid) cellLayoutWidth(cell cssGridCell, cellWidth float64) float64 {
 }
 
 // makeContainerBlock creates the wrapper PlacedBlock with background and borders.
-func (g *Grid) makeContainerBlock(children []PlacedBlock, totalH, outerWidth float64) PlacedBlock {
+func (g *Grid) makeContainerBlock(children []PlacedBlock, totalH, outerWidth float64, continues bool) PlacedBlock {
+	borders := g.borders
+	if g.openTop {
+		borders.Top = Border{}
+	}
+	if continues {
+		borders.Bottom = Border{}
+	}
 	capturedGrid := g
 	capturedH := totalH
 	capturedW := outerWidth
@@ -1270,7 +1292,7 @@ func (g *Grid) makeContainerBlock(children []PlacedBlock, totalH, outerWidth flo
 				ctx.Stream.Fill()
 				ctx.Stream.RestoreState()
 			}
-			drawCellBorders(ctx.Stream, capturedGrid.borders, absX, bottomY, capturedW, capturedH)
+			drawCellBorders(ctx.Stream, borders, absX, bottomY, capturedW, capturedH)
 		},
 		Children: children,
 	}

@@ -598,6 +598,37 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 	curY := 0.0
 	allFit := true
 
+	// placeSubList places the nested list of item i below its content. whole is
+	// false when some of it goes on on the next page; plan is then the plan of
+	// this list.
+	placeSubList := func(i int) (plan LayoutPlan, whole bool) {
+		sub := l.items[i].subList
+		if sub == nil {
+			return LayoutPlan{}, true
+		}
+		subPlan := sub.planAt(LayoutArea{
+			Width: area.Width, Height: area.Height - curY,
+			Force: area.Force && curY == 0, Fragment: area.Fragment,
+		}, totalIndent)
+		subPlan = finishUnlimited(subPlan, area.Height-curY)
+		if subPlan.Status == LayoutNothing && curY == 0 {
+			return subPlan, false
+		}
+		for _, b := range subPlan.Blocks {
+			b.Y += curY
+			blocks = append(blocks, b)
+		}
+		curY += subPlan.Consumed
+		if subPlan.Status == LayoutFull {
+			return LayoutPlan{}, true
+		}
+		return LayoutPlan{
+			Status: LayoutPartial, Consumed: curY,
+			Blocks:   wrapListBlocks(blocks, area.Width, curY),
+			Overflow: l.overflowContinuingSubList(i, subPlan),
+		}, false
+	}
+
 	for i, item := range l.items {
 		// Element items: lay the element out in the content column and
 		// align the marker to the first text line of the element.
@@ -651,16 +682,8 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 			blocks = append(blocks, elemBlocks...)
 			curY += consumed
 
-			if item.subList != nil {
-				subPlan := item.subList.planAt(
-					LayoutArea{Width: area.Width, Height: area.Height - curY},
-					totalIndent,
-				)
-				for _, b := range subPlan.Blocks {
-					b.Y += curY
-					blocks = append(blocks, b)
-				}
-				curY += subPlan.Consumed
+			if plan, whole := placeSubList(i); !whole {
+				return plan
 			}
 			continue
 		}
@@ -792,17 +815,8 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 			}
 		}
 
-		// Recurse into sub-list.
-		if item.subList != nil {
-			subPlan := item.subList.planAt(
-				LayoutArea{Width: area.Width, Height: area.Height - curY},
-				totalIndent,
-			)
-			for _, b := range subPlan.Blocks {
-				b.Y += curY
-				blocks = append(blocks, b)
-			}
-			curY += subPlan.Consumed
+		if plan, whole := placeSubList(i); !whole {
+			return plan
 		}
 	}
 
@@ -859,6 +873,18 @@ func (l *List) overflowContinuingElement(i int, elemOverflow Element) *List {
 	items = append(items, l.items[i+1:]...)
 	out := l.cloneWithItems(items)
 	out.start = l.start + i
+	return out
+}
+
+// overflowContinuingSubList builds the continuation List for the item at index
+// i whose own content is placed and whose nested sub-list goes on: with the rest
+// that subPlan leaves, or whole when subPlan placed nothing. The item keeps no
+// content or marker of its own there.
+func (l *List) overflowContinuingSubList(i int, subPlan LayoutPlan) *List {
+	out := l.overflowContinuingElement(i, NewDiv())
+	if rest, ok := subPlan.Overflow.(*List); ok {
+		out.items[0].subList = rest
+	}
 	return out
 }
 

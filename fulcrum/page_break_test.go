@@ -6,6 +6,7 @@ package fulcrum
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,7 +146,7 @@ func TestKeptTogetherBoxMovesWhole(t *testing.T) {
 // a page, so a kept box that fits the page without it is not split.
 func TestKeptTogetherBoxFillsAPage(t *testing.T) {
 	kept := descLines("", 52)
-	for _, display := range []string{"block", "flex"} {
+	for _, display := range []string{"block", "flex", "grid"} {
 		_, lines := renderGridRowSplit(t, pageBreakDoc(300, `<div style="break-inside:avoid;margin-top:40pt;display:`+display+`"><div>`+divs(kept)+`</div></div>`))
 		requireOnPages(t, lines, onPage{kept[0], 2}, onPage{kept[51], 2})
 	}
@@ -166,11 +167,18 @@ func TestKeptTogetherBoxTallerThanPageSplits(t *testing.T) {
 // left takes the row with it to the next page, as Chrome moves it.
 func TestRowMovesWholeWhenAnItemCannotStart(t *testing.T) {
 	text := descLines("", 12)
-	for _, tc := range []struct{ name, item string }{
-		{"image", `<svg width="80pt" height="80pt" viewBox="0 0 80 80"><rect width="80" height="80"/></svg>`},
-		{"kept block", `<div style="break-inside:avoid">` + divs(sideLines(8)) + `</div>`},
+	const flex, grid = `display:flex`, `display:grid;grid-template-columns:50% 50%`
+	for _, tc := range []struct {
+		name, item string
+		rows       []string
+	}{
+		{"image", `<svg width="80pt" height="80pt" viewBox="0 0 80 80"><rect width="80" height="80"/></svg>`, []string{flex, grid}},
+		{"kept block", `<div style="break-inside:avoid">` + divs(sideLines(8)) + `</div>`, []string{flex, grid}},
+		// Chrome splits a box of set height; folio cannot. A grid row starts
+		// without it (see TestCellOfSetHeightDoesNotMoveItsRow).
+		{"minimum height", `<div style="min-height:80pt">side</div>`, []string{flex}},
 	} {
-		for _, row := range []string{`display:flex`, `display:grid;grid-template-columns:50% 50%`} {
+		for _, row := range tc.rows {
 			_, lines := renderGridRowSplit(t, pageBreakDoc(600, `<div style="`+row+`"><div style="flex:1;padding:0 1pt">`+tc.item+`</div><div style="flex:1;padding:0 1pt">`+divs(text)+`</div></div>`))
 			for _, m := range []string{text[0], text[11]} {
 				t.Run(tc.name+" "+row, func(t *testing.T) { requireOnPages(t, lines, onPage{m, 2}) })
@@ -285,7 +293,7 @@ func TestFinishedBoxKeepsItsPlace(t *testing.T) {
 // TestSplitBoxRepeatsNoPadding: the padding above the content of a box stays
 // with its first part.
 func TestSplitBoxRepeatsNoPadding(t *testing.T) {
-	for _, display := range []string{"block", "flex"} {
+	for _, display := range []string{"block", "flex", "grid"} {
 		_, lines := renderGridRowSplit(t, pageBreakDoc(500, `<div style="padding:20pt;display:`+display+`"><div>`+divs(descLines("", 30))+`</div></div>`))
 		_, plain := renderGridRowSplit(t, pageBreakDoc(500, divs(descLines("", 30))))
 		top := func(ls []printedLine) float64 {
@@ -312,11 +320,15 @@ func TestColumnFlexContinuesAfterMargin(t *testing.T) {
 }
 
 // TestGridContinuesAfterFullRow: the first row fills the page but for the
-// padding below its content, and the rows after it print on the next page.
+// padding below its content, and the rows after it print from the top of the
+// next page.
 func TestGridContinuesAfterFullRow(t *testing.T) {
 	for headerPt := 0; headerPt <= 14; headerPt++ {
-		pdf, _ := renderGridRowSplit(t, pageBreakDoc(headerPt, `<div style="display:grid"><div style="padding-bottom:20pt">`+divs(descLines("", 53))+`</div><div>secondrow</div></div>`))
+		pdf, lines := renderGridRowSplit(t, pageBreakDoc(headerPt, `<div style="display:grid"><div style="border:1px solid #000;padding-bottom:20pt">`+divs(descLines("", 53))+`</div><div style="padding:0 1pt">secondrow</div></div>`))
 		requirePrintedOnce(t, pdf, append(descLines("", 53), "secondrow")...)
+		if y, top := markerLine(t, lines, 1, "secondrow").y, lines[0].y; pageOf(t, lines, "ln053end") == 1 && math.Abs(y-top) > 0.1 {
+			t.Errorf("header of %dpt: the second row is at y=%.1f, want the top of the page at %.1f", headerPt, y, top)
+		}
 	}
 }
 
@@ -397,23 +409,282 @@ func TestStretchedGridWithMarginsIsPrinted(t *testing.T) {
 	}
 }
 
+// TestNestedBoxesAtPageFootArePrinted: for content of each kind in a box of
+// each kind, wherever the page foot falls on it, every line prints once, as far
+// below the line before it as on a page that holds the whole document, and a
+// line goes on to the next page only when there is no room for it.
+func TestNestedBoxesAtPageFootArePrinted(t *testing.T) {
+	const box = `padding:6pt;margin:9pt 0 25pt;border:1px solid #000`
+	m := descLines("", 9)
+	contents := []struct {
+		name, body string
+		below      float64 // what stays on a page with the last line above it
+	}{
+		{"paragraphs", `<p style="margin:12pt 0;white-space:pre-line">` + strings.Join(m[:4], "\n") + `</p><p style="margin:12pt 0;white-space:pre-line">` + strings.Join(m[4:], "\n") + `</p>`, 0},
+		{"row flex", `<div style="display:flex;` + box + `"><div style="margin-bottom:9pt">` + divs(m[:5]) + `</div></div><div style="display:flex;` + box + `"><div>` + divs(m[5:]) + `</div></div>`, 0},
+		{"wrapping row flex", `<div style="display:flex;flex-wrap:wrap;` + box + `"><div style="width:90%">` + divs(m[:3]) + `</div><div style="width:90%">` + divs(m[3:6]) + `</div><div style="width:90%">` + divs(m[6:]) + `</div></div>`, 24},
+		{"column flex", `<div style="display:flex;flex-direction:column;gap:7pt;` + box + `"><div style="margin:9pt 0">` + divs(m[:4]) + `</div><div style="margin:9pt 0">` + divs(m[4:]) + `</div></div>`, 0},
+		{"grid", `<div style="display:grid;grid-template-columns:100%;` + box + `"><div style="padding:6pt;margin-bottom:9pt">` + divs(m[:4]) + `</div><div>` + m[4] + `</div></div><div style="display:grid;` + box + `"><div style="padding:1pt">` + divs(m[5:]) + `</div></div>`, 0},
+		{"table", `<table><tr><td>` + strings.Join(m, `</td></tr><tr><td>`) + `</td></tr></table>`, 8},
+		{"nested list", `<ul><li>` + m[0] + `<ul><li>` + strings.Join(m[1:6], `</li><li>`) + `</li></ul></li><li><div>` + m[6] + `</div><ul><li><div>` + m[7] + `</div></li></ul></li><li>` + m[8] + `</li></ul>`, 0},
+	}
+	long := divs(sideLines(40))
+	for _, outer := range []struct {
+		name, open, end string
+		after           []string // what comes a fixed distance below the content
+	}{
+		{"block", `<div style="` + box + `">`, `</div>`, []string{"endmarker"}},
+		{"row flex", `<div style="display:flex;` + box + `"><div style="flex:1">`, `</div><div style="flex:1;border:1px solid #000">side</div></div>`, []string{"endmarker"}},
+		{"row flex beside a long item", `<div style="display:flex;` + box + `"><div style="flex:1;margin-bottom:9pt">`, `</div><div style="flex:1">` + long + `</div></div>`, nil},
+		{"column flex", `<div style="display:flex;flex-direction:column;` + box + `"><div style="margin-bottom:9pt">`, `</div><div style="padding:1pt">sidemarker</div></div>`, []string{"sidemarker", "endmarker"}},
+		{"grid", `<div style="display:grid;grid-template-columns:50% 50%;` + box + `"><div style="padding:1pt">`, `</div><div style="padding:1pt">side</div></div>`, []string{"endmarker"}},
+		{"grid beside a long cell", `<div style="display:grid;grid-template-columns:50% 50%;` + box + `"><div style="padding:1pt">`, `</div><div style="padding:1pt">` + long + `</div></div>`, nil},
+	} {
+		for _, content := range contents {
+			t.Run(content.name+" in "+outer.name, func(t *testing.T) {
+				const unbrokenPt = 80 // the header above a document that fits one page
+				body := outer.open + content.body + outer.end + `<div>endmarker</div>`
+				_, unbroken := renderGridRowSplit(t, pageBreakDoc(unbrokenPt, body))
+				for headerPt := 420; headerPt <= 640; headerPt += 4 {
+					pdf, lines := renderGridRowSplit(t, pageBreakDoc(headerPt, body))
+					requirePrintedOnce(t, pdf, append(m, "endmarker")...)
+					requireReadingOrder(t, lines, append(m, "endmarker")...)
+					if !t.Failed() {
+						requireSameSpacing(t, lines, unbroken, float64(headerPt-unbrokenPt), content.below, append(append([]string{"headerblock"}, m...), outer.after...)...)
+					}
+					if t.Failed() {
+						t.Fatalf("with a header of %dpt", headerPt)
+					}
+				}
+			})
+		}
+	}
+}
+
+// requireSameSpacing fails the test unless each marker is as far below the one
+// before it as in unbroken, or first on its page because it had no room; the
+// next line of a block is then at the top of the page. The first marker is in
+// the header, down points higher than in unbroken. below is the height that
+// has to fit on the page under a line.
+func requireSameSpacing(t *testing.T, lines, unbroken []printedLine, down, below float64, markers ...string) {
+	t.Helper()
+	const foot, lineHeight = 72, 12 // the bottom margin of the test page; 10pt text
+	line := func(ls []printedLine, marker string) printedLine {
+		return ls[slices.IndexFunc(ls, func(l printedLine) bool { return strings.Contains(l.text, marker) })]
+	}
+	top := line(unbroken, "headerblock").y
+	for i, m := range markers[1:] {
+		above, l := line(lines, markers[i]), line(lines, m)
+		want := line(unbroken, markers[i]).y - line(unbroken, m).y
+		if i == 0 {
+			want += down
+		}
+		switch {
+		case above.page == l.page:
+			if got := above.y - l.y; math.Abs(got-want) > 0.1 {
+				t.Errorf("%q is %.1fpt below %q on page %d, want %.1fpt", m, got, markers[i], l.page+1, want)
+			}
+		case above.y-want-below > foot+4:
+			t.Errorf("%q is on page %d, with room for it on page %d at y=%.1f", m, l.page+1, above.page+1, above.y-want)
+		case want < lineHeight+0.1 && math.Abs(l.y-top) > 1.1:
+			t.Errorf("%q goes on on page %d at y=%.1f, want the top of the page at %.1f", m, l.page+1, l.y, top)
+		}
+	}
+}
+
+// TestNestedListContinues: the items of a nested list that do not fit go on on
+// the next page with their marker and indent, and the outer list after them.
+func TestNestedListContinues(t *testing.T) {
+	sub := descLines("", 12)
+	for _, tc := range []struct{ name, item string }{
+		{"text", "top"},
+		{"block", "<div>top</div>"},
+	} {
+		list := `<ol><li>` + tc.item + `<ol><li>` + strings.Join(sub, `</li><li>`) + `</li></ol></li><li>lastitem</li></ol>`
+		for _, body := range []string{
+			list,
+			`<div style="display:flex"><div style="flex:1">` + list + `</div><div style="flex:1">` + divs(sideLines(30)) + `</div></div>`,
+		} {
+			pdf, lines := renderGridRowSplit(t, pageBreakDoc(560, body))
+			requirePrintedOnce(t, pdf, append(sub, "lastitem")...)
+			requireReadingOrder(t, lines, append(sub, "lastitem")...)
+			first, last := markerLine(t, lines, 0, sub[0]), markerLine(t, lines, 1, sub[11])
+			want, _ := first.x(sub[0])
+			if got, _ := last.x(sub[11]); math.Abs(got-want) > 0.01 {
+				t.Errorf("%s: item 12 starts at x=%.2f, want %.2f", tc.name, got, want)
+			}
+			for marker, number := range map[string]string{sub[11]: "12.", "lastitem": "2."} {
+				if l := markerLine(t, lines, 1, marker); !strings.Contains(l.text, number+marker) && !strings.Contains(l.text, number+" "+marker) {
+					t.Errorf("%s: the line of %q is %q, want the number %s", tc.name, marker, l.text, number)
+				}
+			}
+		}
+	}
+}
+
+// TestNestedListItemTallerThanPageSplits: a kept box that no page holds splits
+// at the top of a page in a nested list too.
+func TestNestedListItemTallerThanPageSplits(t *testing.T) {
+	kept := descLines("", 90)
+	pdf, lines := renderGridRowSplit(t, pageBreakDoc(560, `<ul><li>topitem<ul><li><div style="break-inside:avoid">`+divs(kept)+`</div></li></ul></li></ul>`))
+	requirePrintedOnce(t, pdf, kept...)
+	requireOnPages(t, lines, onPage{"topitem", 1}, onPage{kept[0], 2}, onPage{kept[89], 3})
+}
+
+// TestFixedHeightItemDoesNotStopItsRow: an item with a box too short for its
+// content does not keep the text beside it, or below it, from the next page.
+func TestFixedHeightItemDoesNotStopItsRow(t *testing.T) {
+	text := descLines("", 120)
+	const short = `<div style="display:flex;height:20pt"><div>` + "one</div><div>" + `two<br>three</div></div>`
+	for _, tc := range []struct {
+		name, item string
+		markers    []string
+	}{
+		{"no height", `<div style="height:0">one</div>`, nil},
+		{"row flex", short, nil},
+		{"text below it", `<div style="padding:1pt">` + short + `<div>belowbox</div></div>`, []string{"belowbox"}},
+		{"text around it", `<div style="padding:1pt"><div>before</div>` + short + `<div>belowbox</div></div>`, []string{"before", "belowbox"}},
+		{"two lines", `<div style="padding:1pt"><div style="height:9pt"><div>one</div><div>two</div></div><div>belowbox</div></div>`, []string{"belowbox"}},
+	} {
+		for _, row := range []string{`display:flex`, `display:grid;grid-template-columns:50% 50%`} {
+			t.Run(tc.name+" "+row, func(t *testing.T) {
+				pdf, _ := renderGridRowSplit(t, pageBreakDoc(300, `<div style="`+row+`"><div style="flex:1;padding:0 1pt">`+tc.item+`</div><div style="flex:1;padding:1pt">`+divs(text)+`</div></div>`))
+				requirePrintedOnce(t, pdf, append(text, tc.markers...)...)
+			})
+		}
+	}
+}
+
+// TestFinishedCellBelowAFixedFlexKeepsItsContent: a cell that is finished
+// although a flex in it is too short for its content keeps the text below that
+// flex when its row splits.
+func TestFinishedCellBelowAFixedFlexKeepsItsContent(t *testing.T) {
+	line := func(s string) layout.Element { return layout.NewParagraph(s, font.Helvetica, 10) }
+	short := layout.NewFlex().Add(layout.NewDiv().Add(line("one")).Add(line("two")))
+	short.ForceHeight(layout.Pt(9))
+	long := layout.NewDiv().SetPadding(1)
+	for _, m := range descLines("", 120) {
+		long.Add(line(m))
+	}
+	grid := layout.NewGrid().SetTemplateColumns([]layout.GridTrack{{Type: layout.GridTrackFr, Value: 1}, {Type: layout.GridTrackFr, Value: 1}})
+	grid.AddChild(layout.NewDiv().SetPadding(1).Add(short).Add(line("below"))).AddChild(long)
+
+	plan := grid.PlanLayout(layout.LayoutArea{Width: 400, Height: 600, Force: true, Fragment: true})
+	if plan.Status != layout.LayoutPartial || len(plan.Blocks) != 1 {
+		t.Fatalf("status %v with %d blocks, want LayoutPartial with 1", plan.Status, len(plan.Blocks))
+	}
+	if cells := plan.Blocks[0].Children; len(cells) != 2 || len(cells[0].Children) != 1 {
+		t.Errorf("the first part draws %d cells, want 2, the first with the text below the flex", len(cells))
+	}
+}
+
+// TestCellOfSetHeightDoesNotMoveItsRow: a cell with a height, or a table row,
+// that is taller than the room left waits for the next page, and the text
+// beside it starts on this one.
+func TestCellOfSetHeightDoesNotMoveItsRow(t *testing.T) {
+	text := descLines("", 12)
+	for _, cell := range []string{
+		`<div style="padding:1pt;height:120pt">setheight</div>`,
+		`<div style="padding:1pt;min-height:120pt">setheight</div>`,
+		`<div style="padding:1pt"><table><tr><td>` + divs(append(sideLines(9), "setheight")) + `</td><td>second</td></tr></table></div>`,
+		`<div style="padding:1pt;display:flex"><div style="height:120pt">setheight</div></div>`,
+		`<div style="padding:1pt;display:flex;flex-direction:column"><div style="height:120pt">setheight</div><div>below</div></div>`,
+		`<div style="padding:1pt;display:flex;height:120pt"><div>setheight</div></div>`,
+		`<div style="padding:1pt;display:grid"><div style="padding:1pt;height:120pt">setheight</div></div>`,
+	} {
+		pdf, lines := renderGridRowSplit(t, pageBreakDoc(560, `<div style="display:grid;grid-template-columns:50% 50%"><div style="padding:1pt">`+divs(text)+`</div>`+cell+`</div><div>endmarker</div>`))
+		requirePrintedOnce(t, pdf, append(text, "setheight", "endmarker")...)
+		requireOnPages(t, lines, onPage{text[0], 1}, onPage{text[11], 2}, onPage{"setheight", 2})
+
+		// A short label does not part from the box beside it.
+		_, lines = renderGridRowSplit(t, pageBreakDoc(560, `<div style="display:grid;grid-template-columns:50% 50%"><div style="padding:1pt">label</div>`+cell+`</div>`))
+		requireOnPages(t, lines, onPage{"label", 2}, onPage{"setheight", 2})
+	}
+}
+
+// TestWrappingFlexBreaksBetweenLines: a flex of wrapping cards breaks between
+// two lines of cards, wherever the page foot falls.
+func TestWrappingFlexBreaksBetweenLines(t *testing.T) {
+	markers := descLines("", 24*5)
+	var cards strings.Builder
+	for i := range 24 {
+		cards.WriteString(`<div style="width:45%;padding:3pt">` + divs(markers[i*5:i*5+5]) + `</div>`)
+	}
+	for headerPt := 0; headerPt < 640; headerPt += 16 {
+		pdf, lines := renderGridRowSplit(t, pageBreakDoc(headerPt, `<div style="display:flex;flex-wrap:wrap">`+cards.String()+`</div><div>endmarker</div>`))
+		requirePrintedOnce(t, pdf, append(markers, "endmarker")...)
+		for card := range 24 {
+			if first, last := pageOf(t, lines, markers[card*5]), pageOf(t, lines, markers[card*5+4]); first != last {
+				t.Errorf("header of %dpt: card %d is on pages %d and %d", headerPt, card+1, first, last)
+			}
+		}
+	}
+}
+
+// TestSplitParagraphKeepsSpaceBetweenStyles: words of two styles stay apart on
+// the page where the paragraph goes on, and glued ones stay glued.
+func TestSplitParagraphKeepsSpaceBetweenStyles(t *testing.T) {
+	starts := func(headerPt, page int) []float64 {
+		_, lines := renderGridRowSplit(t, pageBreakDoc(headerPt, `<p style="margin:0">`+strings.Repeat("word ", 90)+`Required <b>Yes</b> and <i>H</i><b>2</b>O</p>`))
+		var xs []float64
+		for _, p := range markerLine(t, lines, page, "Yes").parts {
+			xs = append(xs, p.x)
+		}
+		return xs
+	}
+	if got, want := starts(612, 1), starts(300, 0); !slices.Equal(got, want) {
+		t.Errorf("the words of the line on page 2 start at %v, want %v as on one page", got, want)
+	}
+}
+
+// TestEmptyBlockLeavesNoBlankPage: an element of no height before a kept box
+// that no page holds does not take a page.
+func TestEmptyBlockLeavesNoBlankPage(t *testing.T) {
+	kept := descLines("", 90)
+	_, lines := renderGridRowSplit(t, `<html><head><style>body{margin:0;font-size:10pt}</style></head><body><div style="background:#eee"></div><div style="break-inside:avoid">`+divs(kept)+`</div></body></html>`)
+	requireOnPages(t, lines, onPage{kept[0], 1}, onPage{kept[89], 2})
+}
+
+// TestNestedRowsSplitInTime: each level of nested row flexes plans its items
+// once, not twice.
+func TestNestedRowsSplitInTime(t *testing.T) {
+	for _, style := range []string{"flex:1", "flex:1;break-inside:avoid"} {
+		const depth = 40
+		lines := descLines("", 60)
+		src := pageBreakDoc(300, strings.Repeat(`<div style="display:flex"><div style="`+style+`">`, depth)+divs(lines)+strings.Repeat(`</div></div>`, depth))
+		requirePrintedOnce(t, renderInTime(t, src), lines...)
+	}
+}
+
+// renderInTime renders src and fails the test when that takes 20 seconds.
+func renderInTime(t *testing.T, src string) []byte {
+	t.Helper()
+	type result struct {
+		pdf []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		pdf, err := renderHTMLToPDF(src)
+		done <- result{pdf, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		return r.pdf
+	case <-time.After(20 * time.Second):
+		t.Fatal("not laid out after 20s")
+		return nil
+	}
+}
+
 // TestNestedColumnsSplitInTime: the empty boxes that continue beside a split
 // item are built once for each level of nesting, not twice.
 func TestNestedColumnsSplitInTime(t *testing.T) {
 	const depth = 40
 	open := `<div style="flex:1 1 auto;display:flex;flex-direction:column">`
 	src := pageBreakDoc(300, `<div style="display:flex">`+strings.Repeat(open, depth)+`<div style="flex-grow:1;border:1px solid #000">box</div>`+strings.Repeat(`</div>`, depth)+`<div style="flex:1">`+divs(descLines("", 60))+`</div></div>`)
-	done := make(chan error, 1)
-	go func() {
-		_, err := renderHTMLToPDF(src)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("not laid out after 20s")
-	}
+	renderInTime(t, src)
 }

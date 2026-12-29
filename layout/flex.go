@@ -415,10 +415,14 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 	// Step 2: Partition into flex lines.
 	lines := f.partitionRowLines(basisWidths, innerWidth)
 
+	// Plans of the first line's items, when they are already made.
+	var firstLinePlans []LayoutPlan
 	if area.Fragment && len(lines) == 1 && f.heightUnit == nil {
-		if plan, ok := f.planRowFragment(area, lines[0], innerWidth, innerHeight); ok {
+		plan, itemPlans, ok := f.planRowFragment(area, lines[0], innerWidth, innerHeight)
+		if ok {
 			return plan
 		}
+		firstLinePlans = itemPlans
 	}
 
 	// Determine definite cross-size (when container has explicit height or
@@ -439,11 +443,6 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 	var lineHeights []float64
 	var lineChildStart []int // index into allChildren where each line's blocks start
 
-	// Set when any item's own content paginated (a block child returned
-	// LayoutPartial/LayoutNothing). folio's flex is atomic, so this forces the
-	// whole flex to relocate rather than split an item across pages.
-	itemOverflowed := false
-
 	for i, line := range lines {
 		if i > 0 {
 			curY += f.rowGap
@@ -459,23 +458,24 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 		force := area.Force && fittedLineCount == 0
 		itemDidNotFit := false
 		for j, item := range line.items {
-			plan := item.element.PlanLayout(LayoutArea{Width: resolvedWidths[j], Height: remainingCross, Force: force, Fragment: area.Fragment && f.heightUnit == nil})
-			if plan.Status == LayoutNothing {
-				if force {
-					// First on its page, so no page has more room: draw
-					// the item whole, past the page foot.
-					plan = item.element.PlanLayout(LayoutArea{Width: resolvedWidths[j], Height: 1e9})
-				} else {
-					itemDidNotFit = true
-				}
+			var plan LayoutPlan
+			if i == 0 && firstLinePlans != nil {
+				plan = firstLinePlans[j]
+			} else {
+				plan = planItem(item.element, LayoutArea{Width: resolvedWidths[j], Height: remainingCross, Force: force, Fragment: area.Fragment && f.heightUnit == nil})
+			}
+			if plan.Status != LayoutFull {
+				itemDidNotFit = true
 			}
 			itemPlans[j] = plan
 			if plan.Consumed > lineHeight {
 				lineHeight = plan.Consumed
 			}
 		}
-		// Not even the start of an item fits: this line, and the flex when
-		// it is the first line, moves to the next page.
+		// A line does not split here, so it moves to the next page whole when
+		// an item of it does not fit, and the flex moves when it is the first
+		// line. A flex that is already first on its page and still does not fit
+		// is drawn whole by the renderer, at unlimited height.
 		if itemDidNotFit {
 			if fittedLineCount == 0 {
 				return LayoutPlan{Status: LayoutNothing}
@@ -521,15 +521,6 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 				b.Y += curY + yOffset
 				allChildren = append(allChildren, b)
 			}
-			// An item whose own content PARTIALLY fit (a fragmentable block
-			// child — e.g. the v3 totals summary, where some rows fit and the
-			// rest overflow) means this flex did not fully fit and must relocate
-			// so the remainder is not dropped (handled at the return below).
-			// An item that did not fit at all moved the flex above, or, first
-			// on its page, was drawn whole.
-			if itemPlans[j].Status == LayoutPartial {
-				itemOverflowed = true
-			}
 		}
 
 		curY += lineCrossSize
@@ -558,20 +549,8 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 
 	containerBlock := f.makeContainerBlock(allChildren, totalH, area.Width, !allFit)
 
-	if allFit && !itemOverflowed {
+	if allFit {
 		return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}
-	}
-
-	// A fragmentable item only partially fit. folio's flex is atomic — it does
-	// not split an item across pages — so return LayoutNothing and let the
-	// renderer relocate the whole flex to a fresh page (where the item fits:
-	// the v3 no-break totals wrapper moves whole to the next page, no rows
-	// dropped) or, when it is already alone at the top of a page and still does
-	// not fit, force-render it (Height 1e9). Force-render terminates the case
-	// where the content is taller than a full page (it renders, overflowing,
-	// rather than relocating forever).
-	if itemOverflowed {
-		return LayoutPlan{Status: LayoutNothing}
 	}
 
 	// Whole flex lines (flex-wrap: wrap) overflowed; fragment between lines.
@@ -589,23 +568,19 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 // or draws no box of its own. When an item cannot start in the room left (an
 // image, a break-inside: avoid box, a line taller than the room), the flex moves
 // whole, as Chrome moves it, unless it is first on its page (Force), where that
-// item is drawn whole. ok is false when every item is placed whole; the flex is
-// then laid out as without a page break.
-func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, innerHeight float64) (LayoutPlan, bool) {
+// item is drawn whole (see planItem). ok is false when every item is placed
+// whole: the flex is then laid out as without a page break, from the item plans
+// that planRowFragment returns.
+func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, innerHeight float64) (LayoutPlan, []LayoutPlan, bool) {
 	widths := f.resolveGrowShrink(line, innerWidth)
 	plans := make([]LayoutPlan, len(line.items))
 	rest := make([]Element, len(line.items))
 	split := false
 	for j, item := range line.items {
-		plan := item.element.PlanLayout(LayoutArea{Width: widths[j], Height: innerHeight, Force: area.Force, Fragment: true})
-		if area.Force && plan.Status == LayoutNothing {
-			// First on its page, so no page has more room: draw the item
-			// whole, past the page foot.
-			plan = item.element.PlanLayout(LayoutArea{Width: widths[j], Height: 1e9})
-		}
+		plan := planItem(item.element, LayoutArea{Width: widths[j], Height: innerHeight, Force: area.Force, Fragment: true})
 		switch {
 		case plan.Status == LayoutNothing, !area.Force && overflowsRoom(item.element, plan, innerHeight):
-			return LayoutPlan{Status: LayoutNothing}, true
+			return LayoutPlan{Status: LayoutNothing}, nil, true
 		case plan.Status == LayoutPartial:
 			split = true
 			rest[j] = plan.Overflow
@@ -613,7 +588,7 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 		plans[j] = plan
 	}
 	if !split {
-		return LayoutPlan{}, false
+		return LayoutPlan{}, plans, false
 	}
 
 	lineH := 0.0
@@ -628,8 +603,9 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 			if f.stretches(item) && hasBox(item.element) {
 				open := *item
 				open.element = openBelow(item.element)
-				item = &open
-				plan = item.element.PlanLayout(LayoutArea{Width: widths[j], Height: max(innerHeight, plan.Consumed), Fragment: true})
+				if redrawn := open.element.PlanLayout(LayoutArea{Width: widths[j], Height: max(innerHeight, plan.Consumed), Fragment: true}); redrawn.Status == LayoutFull {
+					item, plan = &open, redrawn
+				}
 			}
 			plan = f.stretchedItemPlan(item, widths[j], lineH, plan)
 		}
@@ -668,7 +644,7 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 		Consumed: consumed,
 		Blocks:   []PlacedBlock{f.makeContainerBlock(children, totalH, area.Width, true)},
 		Overflow: f.overflowWithItems(items),
-	}, true
+	}, nil, true
 }
 
 // stretchedItemPlan returns the plan of a row item grown to the line's cross

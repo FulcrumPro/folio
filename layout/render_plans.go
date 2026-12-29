@@ -233,19 +233,10 @@ func (r *Renderer) renderWithPlans() []PageResult {
 			if !isFloat {
 				consumeFloatHeight(plan.Consumed)
 			}
-			atPageTop = false
+			// An element of no height leaves the next one first on the page.
+			atPageTop = atPageTop && !isFloat && plan.Consumed == 0
 
 		case LayoutPartial:
-			// page-break-inside: avoid — if the element wants to stay
-			// together and we're not at the top of a fresh page, move
-			// the whole element to the next page instead of splitting.
-			if kt, ok := elem.(interface{ KeepTogether() bool }); ok && kt.KeepTogether() && !atPageTop {
-				startNewPage()
-				floats = nil
-				queue = append([]Element{elem}, queue...)
-				continue
-			}
-
 			if atPageTop {
 				stripLeadingOffset(&plan)
 			}

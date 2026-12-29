@@ -171,15 +171,17 @@ func TestFlexRowSplitContinuesBoxes(t *testing.T) {
 	}
 }
 
-// TestFlexRowSplitOpensItsOwnBox: a row flex with a border of its own is open
-// at a page break too.
-func TestFlexRowSplitOpensItsOwnBox(t *testing.T) {
-	src := `<html><body style="font-size:10pt"><div style="display:flex;border:1px solid #eae9ec"><div style="flex:1;white-space:pre-wrap">` +
-		strings.Join(descLines("", 120), "\n") + `</div><div style="flex:1">side</div></div></body></html>`
-	pdf, _ := renderGridRowSplit(t, src)
-	want := []boxMarks{{sides: 2, edges: 1}, {sides: 2}, {sides: 2, edges: 1}}
-	if got := boxMarksByPage(t, pdf); !slices.Equal(got, want) {
-		t.Errorf("boxes by page %+v, want %+v", got, want)
+// TestRowSplitOpensItsOwnBox: a row flex or a grid with a border of its own is
+// open at a page break too.
+func TestRowSplitOpensItsOwnBox(t *testing.T) {
+	for _, row := range []string{"display:flex", "display:grid;grid-template-columns:50% 50%"} {
+		src := `<html><body style="font-size:10pt"><div style="` + row + `;border:1px solid #eae9ec"><div style="flex:1;padding:1px;white-space:pre-wrap">` +
+			strings.Join(descLines("", 120), "\n") + `</div><div style="flex:1;padding:1px">side</div></div></body></html>`
+		pdf, _ := renderGridRowSplit(t, src)
+		want := []boxMarks{{sides: 2, edges: 1}, {sides: 2}, {sides: 2, edges: 1}}
+		if got := boxMarksByPage(t, pdf); !slices.Equal(got, want) {
+			t.Errorf("%s: boxes by page %+v, want %+v", row, got, want)
+		}
 	}
 }
 

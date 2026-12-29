@@ -764,12 +764,12 @@ func (d *Div) planBox(area LayoutArea) LayoutPlan {
 			left = 0
 			plan = elem.PlanLayout(LayoutArea{Width: innerWidth, Height: remaining, Force: force, Fragment: fragment})
 		}
-		// A child box with an explicit height that does not fit, or a
-		// break-inside: avoid child that would split, moves to the next
+		plan = finishUnlimited(plan, remaining)
+		// A child box with an explicit height that does not fit moves to the next
 		// page with the children after it, as the renderer moves such a
 		// box at the top level. Inside a box of explicit height the room is
 		// the box's own, and a child taller than it overflows it instead.
-		if d.heightUnit == nil && !force && (explicitHeightOverflows(elem, plan, remaining) || splitsKeptTogether(elem, plan)) {
+		if d.heightUnit == nil && !force && explicitHeightOverflows(elem, plan, remaining) {
 			plan = LayoutPlan{Status: LayoutNothing}
 		}
 		floats.add(plan.Blocks, curY)

@@ -3,7 +3,11 @@
 
 package layout
 
-import "github.com/carlos7ags/folio/content"
+import (
+	"slices"
+
+	"github.com/carlos7ags/folio/content"
+)
 
 // LayoutArea describes the available space for laying out an element.
 type LayoutArea struct {
@@ -98,6 +102,59 @@ func overflowsRoom(elem Element, plan LayoutPlan, room float64) bool {
 		h -= trailingSpace(elem)
 	}
 	return h > room+0.01
+}
+
+// finishUnlimited returns the plan of an element laid out at height room. An
+// element that is measured, or drawn past the page foot, has unlimited room: 1e9
+// less the space that the boxes around it take. What it leaves over there, such
+// as the content of a fixed-height box that is too short for it, has no page to
+// go to, so the element is finished and does not stop the content after it.
+func finishUnlimited(plan LayoutPlan, room float64) LayoutPlan {
+	if room > 1e8 && plan.Status != LayoutFull {
+		plan.Status, plan.Overflow = LayoutFull, nil
+	}
+	return plan
+}
+
+// planItem plans an item of a row in area. When area is first on its page
+// (Force) and the item does not fit, no page has more room, so the item is laid
+// out whole, past the page foot.
+func planItem(elem Element, area LayoutArea) LayoutPlan {
+	plan := elem.PlanLayout(area)
+	if area.Force && plan.Status == LayoutNothing {
+		area = LayoutArea{Width: area.Width, Height: 1e9}
+		plan = elem.PlanLayout(area)
+	}
+	return finishUnlimited(plan, area.Height)
+}
+
+// movesRow reports whether a grid cell that cannot start in the room left on a
+// page moves its whole row to the next page. A browser moves the row when the
+// cell starts with something that it cannot split either: an image, a
+// break-inside: avoid box, a line of text. It splits a box of a set height and a
+// table row, so for those only the cell waits for the next page and the rest of
+// the row starts here.
+func movesRow(elem Element) bool {
+	if kt, ok := elem.(interface{ KeepTogether() bool }); ok && kt.KeepTogether() {
+		return true
+	}
+	switch e := elem.(type) {
+	case *Table:
+		return false
+	case *Div:
+		if e.heightUnit != nil || e.minHeight > 0 || e.minHeightUnit != nil {
+			return false
+		}
+		return len(e.elements) > 0 && movesRow(e.elements[0])
+	case *Flex:
+		if e.direction == FlexColumn {
+			return len(e.items) > 0 && movesRow(e.items[0].element)
+		}
+		return slices.ContainsFunc(e.items, func(item *FlexItem) bool { return movesRow(item.element) })
+	case *Grid:
+		return e.heightUnit == nil && slices.ContainsFunc(e.children, movesRow)
+	}
+	return true
 }
 
 // hasBox reports whether elem draws a box of its own, which emptyBox

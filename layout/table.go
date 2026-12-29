@@ -1080,6 +1080,11 @@ func (t *Table) PlanLayout(area LayoutArea) LayoutPlan {
 		}
 	}
 
+	// The border spacing below the last row placed is cut at the page foot.
+	if area.Fragment {
+		curY = boxHeightAtFoot(curY, curY-blocksBottom(blocks), area.Height)
+	}
+
 	// Wrap all row blocks in a parent "Table" block for structure tree nesting.
 	wrapBlocks := func(rowBlocks []PlacedBlock, height float64) []PlacedBlock {
 		if len(rowBlocks) == 0 {

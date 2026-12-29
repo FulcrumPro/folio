@@ -1990,6 +1990,11 @@ func (p *Paragraph) cloneWithWords(words []Word) *Paragraph {
 					cur.Text += " " + w.Text
 				}
 			} else {
+				// Runs without whitespace between them are glued together
+				// (see runsAdjacent), so the space goes on the earlier run.
+				if prevSpaceAfter > 0 && !isInline && !curInline {
+					cur.Text += " "
+				}
 				runs = append(runs, cur)
 				cur = wordToRun(w)
 			}

@@ -180,6 +180,12 @@ func (r *Renderer) renderWithPlans() []PageResult {
 		}
 
 		plan := elem.PlanLayout(area)
+		if space := leadingSpace(elem); atPageTop && plan.Status != LayoutFull && space > 0 {
+			// The space above the first element of a page is dropped, so it
+			// takes no room.
+			area.Height += space
+			plan = elem.PlanLayout(area)
+		}
 		if plan.Status == LayoutNothing && atPageTop {
 			area.Force = true
 			if forced := elem.PlanLayout(area); forced.Status != LayoutNothing {

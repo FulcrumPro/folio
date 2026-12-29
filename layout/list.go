@@ -602,7 +602,7 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 		// Element items: lay the element out in the content column and
 		// align the marker to the first text line of the element.
 		if item.element != nil {
-			itemArea := LayoutArea{Width: area.Width, Height: area.Height, Force: area.Force && len(blocks) == 0}
+			itemArea := LayoutArea{Width: area.Width, Height: area.Height, Force: area.Force && len(blocks) == 0, Fragment: area.Fragment}
 			elemBlocks, consumed, status, elemOverflow := l.planElementItem(item, i, itemArea, totalIndent, itemWidth, curY)
 
 			// The element could not place anything in the remaining area.
@@ -700,7 +700,7 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 		// is split (or deferred whole) so it is never dropped.
 		fitCount := 0
 		for j, wl := range wordLines {
-			if curY+lineHeight > area.Height && len(blocks) > 0 {
+			if curY+lineHeight > area.Height && (len(blocks) > 0 || area.Fragment && !area.Force) {
 				allFit = false
 				break
 			}
@@ -774,7 +774,11 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 			// at i, marker intact). If some lines fit, split the item — emit the
 			// fitting head here and continue the tail on the next page with the
 			// marker suppressed. Either way the continuation List continues the
-			// ordinal sequence (overflowFrom threads the start offset).
+			// ordinal sequence (overflowFrom threads the start offset). A list
+			// that places nothing moves whole.
+			if len(blocks) == 0 {
+				return LayoutPlan{Status: LayoutNothing}
+			}
 			var overflowList *List
 			if fitCount == 0 {
 				overflowList = l.overflowFrom(i)
@@ -884,7 +888,7 @@ func (l *List) cloneWithItems(items []listItem) *List {
 // the height consumed, and the element's own LayoutPlan status and overflow so
 // the caller can split the item across pages.
 func (l *List) planElementItem(item listItem, index int, area LayoutArea, totalIndent, itemWidth, curY float64) (blocks []PlacedBlock, consumed float64, status LayoutStatus, overflow Element) {
-	plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: area.Height - curY, Force: area.Force})
+	plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: area.Height - curY, Force: area.Force, Fragment: area.Fragment})
 	if plan.Status == LayoutNothing {
 		return nil, 0, LayoutNothing, nil
 	}

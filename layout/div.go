@@ -637,6 +637,14 @@ func (d *Div) HasAutoWidth() bool {
 
 // PlanLayout implements Element. A Div splits its children across pages.
 func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
+	plan := d.planBox(area)
+	if area.Fragment && !area.Force && splitsKeptTogether(d, plan) {
+		return LayoutPlan{Status: LayoutNothing}
+	}
+	return plan
+}
+
+func (d *Div) planBox(area LayoutArea) LayoutPlan {
 	effectiveWidth := area.Width
 
 	// An auto-width box (no explicit/percent/fit-content width) fills the
@@ -696,9 +704,7 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 	innerWidth := effectiveWidth - d.padding.Left - d.padding.Right
 	innerHeight := area.Height - d.padding.Top - d.padding.Bottom
 	if area.Fragment {
-		// The caller refuses a part taller than the room, so the space
-		// before the box counts.
-		innerHeight -= d.spaceBefore
+		innerHeight = area.Height - d.spaceBefore - d.padding.Top
 	}
 	if innerHeight < 0 {
 		innerHeight = 0
@@ -726,6 +732,10 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 		}
 	}
 
+	// The room in a box of explicit height is the box's own: content that
+	// does not fit it overflows the box and does not go on to the next page.
+	fragment := area.Fragment && d.heightUnit == nil
+
 	// Lay out children within the inner area.
 	var fittedBlocks []PlacedBlock
 	var overflowElements []Element
@@ -733,6 +743,7 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 	remaining := innerHeight
 
 	allFit := true
+	trailing := 0.0 // space below the last child
 	overflowStartIdx := -1
 	var floats boxFloats
 	for idx, elem := range d.elements {
@@ -746,12 +757,12 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 		// The first child of a box that is first on its page is first on
 		// the page too.
 		force := area.Force && len(fittedBlocks) == 0
-		plan := elem.PlanLayout(LayoutArea{Width: max(innerWidth-left-right, 0), Height: remaining, Force: force, Fragment: area.Fragment})
+		plan := elem.PlanLayout(LayoutArea{Width: max(innerWidth-left-right, 0), Height: remaining, Force: force, Fragment: fragment})
 		if (left > 0 || right > 0) && planWidth(plan) > innerWidth-left-right+0.01 {
 			// A box too wide for the space beside the floats (an explicit
 			// width) keeps its own place, as before floats narrowed siblings.
 			left = 0
-			plan = elem.PlanLayout(LayoutArea{Width: innerWidth, Height: remaining, Force: force, Fragment: area.Fragment})
+			plan = elem.PlanLayout(LayoutArea{Width: innerWidth, Height: remaining, Force: force, Fragment: fragment})
 		}
 		// A child box with an explicit height that does not fit, or a
 		// break-inside: avoid child that would split, moves to the next
@@ -772,6 +783,7 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 			}
 			curY += plan.Consumed
 			remaining -= plan.Consumed
+			trailing = trailingSpace(elem)
 
 		case LayoutPartial:
 			for _, block := range plan.Blocks {
@@ -783,6 +795,7 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 			// background, border and overflow clip cover that part.
 			curY += plan.Consumed
 			allFit = false
+			trailing = 0
 			overflowStartIdx = idx
 			if plan.Overflow != nil {
 				overflowElements = append(overflowElements, plan.Overflow)
@@ -805,6 +818,9 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 	}
 
 	totalH := curY + d.padding.Bottom
+	if fragment {
+		totalH = boxHeightAtFoot(totalH, trailing+d.padding.Bottom, d.padding.Top+innerHeight)
+	}
 
 	// Apply explicit height if set (CSS height property).
 	if d.heightUnit != nil {
@@ -994,6 +1010,10 @@ func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 		overflow.openTop = true
 		overflow.padding.Top = 0
 	}
+	if d.shrinkToFit {
+		// The content left would size the box to another width.
+		overflow.width = effectiveWidth
+	}
 	return LayoutPlan{Status: LayoutPartial, Consumed: consumed, Blocks: blocks, Overflow: overflow}
 }
 
@@ -1020,8 +1040,8 @@ func (d *Div) openAtBreaks(continues bool) *Div {
 }
 
 // continuation returns the box of the Div's part on the next page, holding
-// elements. It keeps the box styles; the space before stays with the first
-// part.
+// elements. It keeps the box styles and the width; the space before stays with
+// the first part.
 func (d *Div) continuation(elements []Element) *Div {
 	return &Div{
 		elements:        elements,
@@ -1030,25 +1050,36 @@ func (d *Div) continuation(elements []Element) *Div {
 		background:      d.background,
 		bgImage:         d.bgImage,
 		spaceAfter:      d.spaceAfter,
+		width:           d.width,
+		widthPct:        d.widthPct,
+		widthUnit:       d.widthUnit,
+		minWidth:        d.minWidth,
+		minWidthUnit:    d.minWidthUnit,
+		maxWidth:        d.maxWidth,
+		maxWidthUnit:    d.maxWidthUnit,
+		hCenter:         d.hCenter,
+		hRight:          d.hRight,
 		shrinkToFit:     d.shrinkToFit,
+		fillChildHeight: d.fillChildHeight,
 		borderRadius:    d.borderRadius,
 		borderRadiusPct: d.borderRadiusPct,
 		overflow:        d.overflow,
+		opacity:         d.opacity,
+		boxShadows:      d.boxShadows,
+		outlineWidth:    d.outlineWidth,
+		outlineStyle:    d.outlineStyle,
+		outlineColor:    d.outlineColor,
+		outlineOffset:   d.outlineOffset,
 		marginLeft:      d.marginLeft,
 	}
 }
 
 // emptyContinuation returns the Div's box with none of its content, for a
 // stretched box whose content finished on this page while its row continues
-// on the next. Unlike a continuation that carries content, it keeps the
-// box's own width, since it has no content to size it.
+// on the next.
 func (d *Div) emptyContinuation() *Div {
 	c := d.continuation(nil)
 	c.openTop = true
-	c.width, c.widthPct, c.widthUnit = d.width, d.widthPct, d.widthUnit
-	c.minWidth, c.minWidthUnit = d.minWidth, d.minWidthUnit
-	c.maxWidth, c.maxWidthUnit = d.maxWidth, d.maxWidthUnit
-	c.hCenter, c.hRight = d.hCenter, d.hRight
 	return c
 }
 

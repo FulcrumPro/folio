@@ -33,23 +33,93 @@ func explicitHeightOverflows(elem Element, plan LayoutPlan, room float64) bool {
 	if !ok || !hs.HasExplicitHeight() || plan.Status != LayoutFull {
 		return false
 	}
+	return blocksBottom(plan.Blocks) > room+0.01
+}
+
+// leadingSpace returns the space above elem's box, which is dropped when elem
+// is first on its page.
+func leadingSpace(elem Element) float64 {
+	switch e := elem.(type) {
+	case *Div:
+		return e.spaceBefore
+	case *Flex:
+		return e.spaceBefore
+	case *Grid:
+		return e.spaceBefore
+	case *Paragraph:
+		return e.spaceBefore
+	}
+	return 0
+}
+
+// trailingSpace returns the space below elem's box. It may run past the page
+// foot: a page break drops it.
+func trailingSpace(elem Element) float64 {
+	switch e := elem.(type) {
+	case *Div:
+		return e.spaceAfter
+	case *Flex:
+		return e.spaceAfter
+	case *Grid:
+		return e.spaceAfter
+	case *Paragraph:
+		return e.spaceAfter
+	}
+	return 0
+}
+
+// boxHeightAtFoot returns the height of a box in room, the space from its top
+// edge to the page foot, whose content and trailing space reach end. The
+// trailing space is what is left below the content: the margin of the last
+// child and the padding of the box. It is cut at the page foot, so only content
+// that would be drawn past the foot makes a box taller than the room.
+func boxHeightAtFoot(end, trailing, room float64) float64 {
+	if end <= room {
+		return end
+	}
+	return max(end-trailing, room)
+}
+
+// blocksBottom returns how far down blocks reach.
+func blocksBottom(blocks []PlacedBlock) float64 {
 	bottom := 0.0
-	for _, b := range plan.Blocks {
+	for _, b := range blocks {
 		bottom = max(bottom, b.Y+b.Height)
 	}
-	return bottom > room+0.01
+	return bottom
+}
+
+// overflowsRoom reports whether plan, laid out for elem under
+// LayoutArea.Fragment, is taller than room. A part that continues on the next
+// page has no trailing space.
+func overflowsRoom(elem Element, plan LayoutPlan, room float64) bool {
+	h := plan.Consumed
+	if plan.Status == LayoutFull {
+		h -= trailingSpace(elem)
+	}
+	return h > room+0.01
+}
+
+// hasBox reports whether elem draws a box of its own, which emptyBox
+// continues.
+func hasBox(elem Element) bool {
+	switch elem.(type) {
+	case *Div, *Flex:
+		return true
+	}
+	return false
 }
 
 // emptyBox returns an element that draws elem's box with none of its content,
-// for a stretched grid cell or flex item whose content finished on this page
-// while its row continues on the next. Only a Div or a Flex draws a box of
-// its own; for any other element it returns nil.
-func emptyBox(elem Element) Element {
+// for a stretched grid cell or flex item laid out width wide whose content
+// finished on this page while its row continues on the next. It returns nil
+// for an element that draws no box of its own (see hasBox).
+func emptyBox(elem Element, width float64) Element {
 	switch e := elem.(type) {
 	case *Div:
 		return e.emptyContinuation()
 	case *Flex:
-		return e.emptyContinuation()
+		return e.emptyContinuation(width)
 	}
 	return nil
 }

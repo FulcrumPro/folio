@@ -1390,7 +1390,7 @@ func (p *Paragraph) PlanLayout(area LayoutArea) LayoutPlan {
 		if i == 0 {
 			h += info.spaceBefore
 		}
-		if i == len(infos)-1 {
+		if i == len(infos)-1 && !area.Fragment {
 			h += info.spaceAfter
 		}
 		if totalH+h > area.Height && i > 0 {

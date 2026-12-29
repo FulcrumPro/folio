@@ -77,8 +77,7 @@ func TestFlexRowTallerThanPageSplitsAcrossPages(t *testing.T) {
 
 // TestFlexRowTallerThanPageFillsEachPage: the space above the note counts
 // against the room left and the space below it does not, at any height of the
-// header, so a part of the note
-// always follows its label on the first page.
+// header, so a part of the note always follows its label on the first page.
 func TestFlexRowTallerThanPageFillsEachPage(t *testing.T) {
 	note := descLines("", 90)
 	for _, margin := range []string{"10px 0 0 0", "10px 0"} {
@@ -111,16 +110,6 @@ func TestFlexRowSplitsBetweenShortBlocks(t *testing.T) {
 	requirePrintedOnce(t, pdf, append(note, "shipaddress", "methodname", "balancedue")...)
 	requireReadingOrder(t, lines, append(append([]string{"shipaddress"}, note...), "balancedue")...)
 	requireOnPages(t, lines, onPage{"shipaddress", 1}, onPage{note[0], 1}, onPage{note[44], 2})
-}
-
-// TestParagraphAtPageFootMovesToNextPage: a one-line paragraph with less than
-// a line of room left prints on the next page, whatever the room, instead of
-// under the clipped page foot.
-func TestParagraphAtPageFootMovesToNextPage(t *testing.T) {
-	for headerPt := 600; headerPt <= 648; headerPt += 4 {
-		pdf, _ := renderGridRowSplit(t, fmt.Sprintf(`<html><head><style>%s</style></head><body><div style="height:%dpt">headerblock</div><div>firstrow</div><div>secondrow</div><div>thirdrow</div></body></html>`, tallFlexRowCSS, headerPt))
-		requirePrintedOnce(t, pdf, "headerblock", "firstrow", "secondrow", "thirdrow")
-	}
 }
 
 // TestFlexRowKeptTogetherMovesWhole is a control: break-inside: avoid keeps

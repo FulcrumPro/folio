@@ -76,7 +76,7 @@ func (be *BarcodeElement) PlanLayout(area LayoutArea) LayoutPlan {
 	}
 	h := be.resolveHeight()
 
-	if h > area.Height && area.Height > 0 {
+	if area.tooShortFor(h) {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 

@@ -111,7 +111,11 @@ func (ls *LineSeparator) MaxWidth() float64 { return 0 }
 // PlanLayout implements Element. A separator never splits — it's FULL or NOTHING.
 func (ls *LineSeparator) PlanLayout(area LayoutArea) LayoutPlan {
 	totalH := ls.spaceBefore + ls.width + ls.spaceAfter
-	if totalH > area.Height && area.Height > 0 {
+	needed := totalH
+	if area.Fragment {
+		needed -= ls.spaceAfter
+	}
+	if area.tooShortFor(needed) {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 

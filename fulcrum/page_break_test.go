@@ -13,6 +13,7 @@ import (
 
 	"github.com/carlos7ags/folio/font"
 	"github.com/carlos7ags/folio/layout"
+	"github.com/carlos7ags/folio/reader"
 )
 
 // The tests in this file pin where the v0.9.1-fulcrum.45 page flow breaks the
@@ -211,15 +212,26 @@ func TestItemTallerThanPageDoesNotStopItsRow(t *testing.T) {
 	}
 }
 
-// TestWrappedLineTallerThanPageStartsBesideASplit: a flex that wraps to several
-// lines splits only between them, so a line taller than a page is cut at the
-// page foot. Beside an item that splits, it still prints as far as the page
-// goes.
-func TestWrappedLineTallerThanPageStartsBesideASplit(t *testing.T) {
-	wrapped := `<div style="display:flex;flex-wrap:wrap"><div style="width:100%">` + divs(sideLines(70)) + `</div><div style="width:100%">secondline</div></div>`
-	for _, row := range []string{`display:flex`, `display:grid;grid-template-columns:50% 50%`} {
-		_, lines := renderGridRowSplit(t, pageBreakDoc(400, `<div style="`+row+`"><div style="flex:1;border:1px solid #000">`+wrapped+`</div><div style="flex:1;padding:0 1pt">`+divs(descLines("", 120))+`</div></div>`))
-		requireOnPages(t, lines, onPage{"side001", 2}, onPage{"side050", 2}, onPage{"ln001end", 2}, onPage{"ln120end", 4})
+// TestWrappedLineTallerThanPageSplits: a line of a wrapping flex that no page
+// holds splits at the top of a page, and the lines after it follow its rest.
+func TestWrappedLineTallerThanPageSplits(t *testing.T) {
+	text := descLines("", 120)
+	wrapped := `<div style="display:flex;flex-wrap:wrap;border:1px solid #000"><div style="width:60%">` + divs(sideLines(70)) + `</div><div style="width:30%">shortitem</div><div style="width:100%">secondline</div></div>`
+	for _, open := range []string{`<div>`, `<div style="display:flex"><div style="flex:1;border:1px solid #000">`, `<div style="display:grid;grid-template-columns:50% 50%"><div style="border:1px solid #000">`} {
+		beside, end := "", `</div>`
+		if open != `<div>` {
+			beside = `</div><div style="flex:1;padding:0 1pt">` + divs(text)
+			end = `</div></div>`
+		}
+		pdf, lines := renderGridRowSplit(t, pageBreakDoc(400, open+wrapped+beside+end+`<div>endmarker</div>`))
+		requirePrintedOnce(t, pdf, append(sideLines(70), "shortitem", "secondline", "endmarker")...)
+		requireReadingOrder(t, lines, append(sideLines(70), "secondline", "endmarker")...)
+		requireOnPages(t, lines, onPage{"side001", 2}, onPage{"side070", 3})
+		if beside != "" {
+			requirePrintedOnce(t, pdf, text...)
+		} else if got, want := boxMarksByPage(t, pdf), []boxMarks{{}, {sides: 2, edges: 1}, {sides: 2, edges: 1}}; !slices.Equal(got, want) {
+			t.Errorf("boxes by page %+v, want %+v: one box, open at the break", got, want)
+		}
 	}
 }
 
@@ -573,8 +585,255 @@ func TestFinishedCellBelowAFixedFlexKeepsItsContent(t *testing.T) {
 	if plan.Status != layout.LayoutPartial || len(plan.Blocks) != 1 {
 		t.Fatalf("status %v with %d blocks, want LayoutPartial with 1", plan.Status, len(plan.Blocks))
 	}
-	if cells := plan.Blocks[0].Children; len(cells) != 2 || len(cells[0].Children) != 1 {
-		t.Errorf("the first part draws %d cells, want 2, the first with the text below the flex", len(cells))
+	if cells := plan.Blocks[0].Children; len(cells) != 2 || len(cells[0].Children) != 2 {
+		t.Errorf("the first part draws %d cells, want 2, the first with the flex and the text below it", len(cells))
+	}
+}
+
+// colorRect returns an image h points high that fills with the color rgb(k,0,7).
+func colorRect(k, h int) string {
+	return fmt.Sprintf(`<svg width="40pt" height="%dpt" viewBox="0 0 10 10" preserveAspectRatio="none"><rect width="10" height="10" fill="rgb(%d,0,7)"/></svg>`, h, k)
+}
+
+// TestTextTallerThanItsBoxIsPrinted: text that does not fit a box of set height
+// is drawn past its edge, as a browser draws it, and goes on on the next page
+// when no page holds it. Nothing of it, or beside it, is lost.
+func TestTextTallerThanItsBoxIsPrinted(t *testing.T) {
+	image := `<div>` + colorRect(1, 60) + `</div>`
+	for _, n := range []int{5, 70} {
+		text := descLines("", n)
+		for _, tc := range []struct{ name, body string }{
+			{"block", `<div style="height:40px">` + divs(text) + `</div>`},
+			{"row flex", `<div style="display:flex;height:40px">` + image + `<div>` + divs(text) + `</div></div>`},
+			{"row flex in a fixed block", `<div style="height:40px"><div style="display:flex">` + image + `<div>` + divs(text) + `</div></div></div>`},
+			{"grid in a row flex", `<div style="display:flex;height:20pt"><div style="display:grid;grid-template-columns:100%">` + divs(text) + `</div><div>side</div></div>`},
+			{"column flex", `<div style="display:flex;flex-direction:column;height:40px">` + divs(text) + `</div>`},
+			{"wrapping flex", `<div style="display:flex;flex-wrap:wrap;height:20pt"><div style="width:100%">` + divs(text[:2]) + `</div><div style="width:100%">` + divs(text[2:]) + `</div></div>`},
+			{"grid", `<div style="display:grid;grid-template-columns:100%;height:40px">` + divs(text) + `</div>`},
+			{"grid cell", `<div style="display:grid;grid-template-columns:50% 50%"><div style="height:40px;padding:0 1pt">` + divs(text) + `</div><div style="padding:0 1pt">side</div></div>`},
+		} {
+			t.Run(fmt.Sprintf("%s, %d lines", tc.name, n), func(t *testing.T) {
+				for headerPt := 400; headerPt <= 640; headerPt += 16 {
+					pdf, lines := renderGridRowSplit(t, pageBreakDoc(headerPt, tc.body))
+					requirePrintedOnce(t, pdf, text...)
+					requireReadingOrder(t, lines, text...)
+				}
+			})
+		}
+	}
+}
+
+// TestTextInTinyBoxesIsPrinted: a line in a box with no room for it at all is
+// printed where the box stands, and items that are taller than the column they
+// are centered in start at its top.
+func TestTextInTinyBoxesIsPrinted(t *testing.T) {
+	for _, body := range []string{
+		`<div style="height:20pt"><div style="padding:0 0 14pt"><div style="display:flex;padding:0 0 14pt;height:12pt"><br>lineone</div></div></div>`,
+		`<div style="display:flex;flex-direction:column;justify-content:center;height:12pt"><div>lineone</div><div>linetwo</div><div>linethree</div></div>`,
+		`<div style="display:flex;flex-direction:column;justify-content:space-around;height:12pt"><div>lineone</div><div>linetwo</div></div>`,
+	} {
+		pdf, _ := renderGridRowSplit(t, `<html><head><style>body{margin:0;font-size:10pt}</style></head><body>`+body+`</body></html>`)
+		requirePrintedOnce(t, pdf, "lineone")
+	}
+	_, lines := renderGridRowSplit(t, pageBreakDoc(300, `<div style="display:flex;padding:0 0 14pt;height:12pt"><div>lineone</div></div><div>endmarker</div>`))
+	requireOnPages(t, lines, onPage{"lineone", 1}, onPage{"endmarker", 1})
+}
+
+// TestClippedTextDoesNotMoveItsBox: only the box of overflow: hidden text has to
+// fit the page.
+func TestClippedTextDoesNotMoveItsBox(t *testing.T) {
+	_, lines := renderGridRowSplit(t, pageBreakDoc(600, `<div style="height:20pt;overflow:hidden">`+divs(descLines("", 9))+`</div><div>endmarker</div>`))
+	requireOnPages(t, lines, onPage{"ln001end", 1}, onPage{"endmarker", 1})
+
+	// The box around clipped text goes on on the next page; the clipped text
+	// does not.
+	hidden, text := sideLines(80), descLines("", 80)
+	pdf, lines := renderGridRowSplit(t, pageBreakDoc(300, `<div style="height:20pt"><div style="height:20pt;overflow:hidden">`+divs(hidden)+`</div>`+divs(text)+`</div>`))
+	requirePrintedOnce(t, pdf, text...)
+	if slices.ContainsFunc(lines, func(l printedLine) bool { return strings.Contains(l.text, hidden[40]) }) {
+		t.Errorf("%s is printed, want it clipped", hidden[40])
+	}
+}
+
+// TestAlignedItemStaysOnThePage: an item at the end or in the middle of its row
+// is not pushed under the page foot by the margin below the content of another
+// item, or by an item that no page holds.
+func TestAlignedItemStaysOnThePage(t *testing.T) {
+	text := descLines("", 60)
+	for _, align := range []string{"flex-end", "center"} {
+		for _, row := range []string{`display:flex`, `display:grid;grid-template-columns:34% 33% 33%`} {
+			open := `<div style="` + row + `;align-items:` + align + `">`
+			for _, n := range []int{25, 60} {
+				for headerPt := 300; headerPt <= 640; headerPt += 6 {
+					body := open + `<div style="flex:1;padding:0 1pt">` + divs(text[:n]) + `</div><div style="flex:1;padding:0 1pt"><div style="margin-bottom:30pt">` + divs(sideLines(18)) + `</div></div><div style="flex:1;padding:0 1pt">label</div></div>`
+					pdf, _ := renderGridRowSplit(t, pageBreakDoc(headerPt, body))
+					requirePrintedOnce(t, pdf, append(append(sideLines(18), text[:n]...), "label")...)
+					if t.Failed() {
+						t.Fatalf("%s %s with a header of %dpt", row, align, headerPt)
+					}
+				}
+			}
+			for headerPt := 300; headerPt <= 640; headerPt += 10 {
+				inner := `<div style="display:flex;align-items:` + align + `;margin:25pt 0 5pt"><div>label</div></div>`
+				pdf, _ := renderGridRowSplit(t, pageBreakDoc(headerPt, `<div style="`+row+`"><div style="flex:1;padding:0 1pt">`+inner+`</div><div style="flex:1;padding:0 1pt">`+divs(text[:25])+`</div></div>`))
+				requirePrintedOnce(t, pdf, append(text[:25:25], "label")...)
+			}
+			for headerPt := 300; headerPt <= 640; headerPt += 10 {
+				body := open + `<div style="height:40px;padding:0 1pt">` + divs(text[:20]) + `</div><div style="padding:0 1pt"><div style="margin:25pt 0">` + divs(sideLines(9)) + `</div></div></div>`
+				pdf, _ := renderGridRowSplit(t, pageBreakDoc(headerPt, body))
+				requirePrintedOnce(t, pdf, append(sideLines(9), text[:20]...)...)
+			}
+			pdf, _ := renderGridRowSplit(t, pageBreakDoc(400, open+`<div style="flex:1;padding:0 1pt">`+colorRect(1, 900)+`</div><div style="flex:1;padding:0 1pt">`+divs(text)+`</div><div>label</div></div>`))
+			requirePrintedOnce(t, pdf, append(text, "label")...)
+		}
+	}
+}
+
+// TestSplitLineDoesNotWrapAgain: the items of a wrapping flex that share a line
+// share it on the next page too.
+func TestSplitLineDoesNotWrapAgain(t *testing.T) {
+	for n := 2; n <= 8; n++ {
+		var items strings.Builder
+		for i := range n {
+			items.WriteString(`<div style="flex:1">` + divs(descLines(string(rune('a'+i)), 30)) + `</div>`)
+		}
+		_, lines := renderGridRowSplit(t, pageBreakDoc(500, `<div style="display:flex;flex-wrap:wrap">`+items.String()+`</div>`))
+		first := markerLine(t, lines, 1, "aln030end")
+		for i := range n {
+			m := string(rune('a'+i)) + "ln030end"
+			if y := markerLine(t, lines, 1, m).y; math.Abs(y-first.y) > 0.1 {
+				t.Errorf("%d items: %q is at y=%.1f, want %.1f, beside the first item", n, m, y, first.y)
+			}
+		}
+	}
+}
+
+// TestStretchedBoxWithMarginKeepsItsLastLine: a cell stretched to its row leaves
+// room for its own margins, so what stands at its end stays on the page.
+func TestStretchedBoxWithMarginKeepsItsLastLine(t *testing.T) {
+	for headerPt := 380; headerPt <= 640; headerPt += 5 {
+		pdf, _ := renderGridRowSplit(t, pageBreakDoc(headerPt, `<div style="display:grid;grid-template-columns:50% 50%"><div style="padding:1pt">`+divs(descLines("", 20))+`</div><div style="display:flex;flex-direction:column;margin:25pt 0 5pt"><div style="flex-grow:1;border:1px solid #000">label</div><div>lastline</div></div></div>`))
+		requirePrintedOnce(t, pdf, append(descLines("", 20), "label", "lastline")...)
+
+		pdf, _ = renderGridRowSplit(t, pageBreakDoc(headerPt, `<div style="display:flex"><div><div style="display:flex;align-items:flex-end;margin:25pt 0 5pt"><div>label</div></div></div><div style="width:130pt">`+divs(descLines("", 20))+`</div></div>`))
+		requirePrintedOnce(t, pdf, append(descLines("", 20), "label")...)
+	}
+}
+
+// TestElementThatCannotSplitMovesFromTheFoot: an image, a rule or a multi-column
+// block after space that reaches the page foot is drawn on the next page, whole,
+// and not below the foot.
+func TestElementThatCannotSplitMovesFromTheFoot(t *testing.T) {
+	const foot = 72
+	drawn := func(t *testing.T, pdf []byte, body string) (n int) {
+		t.Helper()
+		r, err := reader.Parse(pdf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range r.PageCount() {
+			page, err := r.Page(i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ops, err := page.ContentOps()
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := page.VisibleBox()
+			_, fills, strokes := pageMarks(ops, clipBox{v.X1, v.Y1, v.X2, v.Y2})
+			for _, m := range append(fills, strokes...) {
+				if wide := m.box.x2-m.box.x1 > 100; m.box.y1 > foot-0.1 && wide == strings.Contains(body, "<hr") {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	for _, tc := range []struct{ name, body string }{
+		{"image", colorRect(1, 40)},
+		{"rule", `<hr style="border:0;border-top:1px solid #dcdce3;margin:0">`},
+		{"rule with margins", `<hr style="border:0;border-top:1px solid #dcdce3;margin:25px 0">`},
+		{"columns", `<div style="column-count:2">` + divs(sideLines(4)) + `</div>`},
+	} {
+		for _, above := range []string{
+			`<p style="margin:0 0 30pt">lineone<br>linetwo</p>`,
+			`<div style="padding-bottom:30pt">lineone<br>linetwo</div>`,
+		} {
+			for _, box := range []string{`<div>`, `<div style="display:flex"><div style="flex:1;padding:0 1pt">`, `<div style="display:grid;grid-template-columns:100%"><div style="padding:0 1pt">`, `<div style="display:flex;flex-direction:column">`} {
+				t.Run(tc.name+" after "+above+" in "+box, func(t *testing.T) {
+					for headerPt := 520; headerPt <= 646; headerPt += 3 {
+						pdf, _ := renderGridRowSplit(t, pageBreakDoc(headerPt, box+above+tc.body+`<div>belowmarker</div>`+strings.Repeat(`</div>`, strings.Count(box, "<div"))))
+						requirePrintedOnce(t, pdf, "belowmarker")
+						if tc.name == "columns" {
+							requirePrintedOnce(t, pdf, sideLines(4)...)
+						} else if n := drawn(t, pdf, tc.body); n != 1 {
+							t.Errorf("drawn %d times above the page foot, want once", n)
+						}
+						if t.Failed() {
+							t.Fatalf("with a header of %dpt", headerPt)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestFixedFirstItemOfAColumnMoves: a column flex does not start with an item of
+// set height that the page has no room for.
+func TestFixedFirstItemOfAColumnMoves(t *testing.T) {
+	_, lines := renderGridRowSplit(t, pageBreakDoc(610, `<div style="display:flex;flex-direction:column"><div style="height:60pt"><div style="padding-top:44pt">atbottom</div></div><div>next</div></div>`))
+	requireOnPages(t, lines, onPage{"atbottom", 2}, onPage{"next", 2})
+}
+
+// TestRowSpanningCellIsPrinted: a cell that spans two rows keeps them together
+// at a page break.
+func TestRowSpanningCellIsPrinted(t *testing.T) {
+	grid := `<div style="display:grid;grid-template-columns:50% 50%"><div style="padding:0 1pt">rowone</div><div style="padding:0 1pt">besideone</div><div style="grid-row:span 2;padding:0 1pt">spanning<br>secondspan<br>thirdspan</div><div style="padding:0 1pt">` + divs(sideLines(2)) + `</div><div style="padding:0 1pt">` + divs(descLines("", 3)) + `</div></div>`
+	for _, open := range []string{`<div>`, `<div style="display:flex"><div style="flex:1">`} {
+		for headerPt := 560; headerPt <= 646; headerPt += 4 {
+			pdf, _ := renderGridRowSplit(t, pageBreakDoc(headerPt, open+grid+strings.Repeat(`</div>`, strings.Count(open, "<div"))))
+			requirePrintedOnce(t, pdf, append(append(descLines("", 3), sideLines(2)...), "rowone", "besideone", "spanning", "secondspan", "thirdspan")...)
+		}
+	}
+
+	// Rows that no page holds together break between two of them.
+	text := descLines("", 80)
+	body := `<div style="display:grid;grid-template-columns:50% 50%"><div style="grid-row:span 2;padding:0 1pt">label</div><div style="padding:0 1pt">` + divs(text[:40]) + `</div><div style="padding:0 1pt">` + divs(text[40:]) + `</div></div>`
+	for headerPt := 0; headerPt <= 640; headerPt += 20 {
+		pdf, _ := renderGridRowSplit(t, pageBreakDoc(headerPt, body))
+		requirePrintedOnce(t, pdf, append(text[:80:80], "label")...)
+	}
+}
+
+// TestAutoHeightColumnHasNoFreeSpace: a column flex with no height is as tall as
+// its items, so there is no space on the page for it to share out.
+func TestAutoHeightColumnHasNoFreeSpace(t *testing.T) {
+	for _, body := range []string{
+		`<div style="display:flex;flex-direction:column;justify-content:center"><div>lineone</div></div>`,
+		`<div style="display:flex;flex-direction:column;justify-content:space-between"><div>lineone</div><div>linetwo</div></div>`,
+		`<div style="display:flex;flex-direction:column"><div>lineone</div><div style="margin-top:auto">linetwo</div></div>`,
+	} {
+		_, lines := renderGridRowSplit(t, pageBreakDoc(100, body))
+		for i, want := range []float64{100, 112} {
+			if i+1 >= len(lines) {
+				break
+			}
+			if got := lines[0].y - lines[i+1].y; math.Abs(got-want) > 0.1 {
+				t.Errorf("%s: line %d is %.1fpt below the header, want %.1fpt", body, i+1, got, want)
+			}
+		}
+	}
+}
+
+// TestMarginAfterEmptyBoxIsKept: an empty box at the top of a page does not take
+// the margin of the element after it.
+func TestMarginAfterEmptyBoxIsKept(t *testing.T) {
+	_, lines := renderGridRowSplit(t, `<html><head><style>body{margin:0;font-size:10pt}</style></head><body><div style="background:#eee"></div><div style="margin-top:40pt">lineone</div></body></html>`)
+	_, plain := renderGridRowSplit(t, `<html><head><style>body{margin:0;font-size:10pt}</style></head><body><div>lineone</div></body></html>`)
+	if got := plain[0].y - lines[0].y; math.Abs(got-40) > 0.1 {
+		t.Errorf("the line is %.1fpt below the top of the page, want 40pt", got)
 	}
 }
 
@@ -645,13 +904,20 @@ func TestEmptyBlockLeavesNoBlankPage(t *testing.T) {
 	requireOnPages(t, lines, onPage{kept[0], 1}, onPage{kept[89], 2})
 }
 
-// TestNestedRowsSplitInTime: each level of nested row flexes plans its items
-// once, not twice.
+// TestNestedRowsSplitInTime: each level of nested row flexes, or of nested boxes
+// of set height, plans its content once, not twice.
 func TestNestedRowsSplitInTime(t *testing.T) {
-	for _, style := range []string{"flex:1", "flex:1;break-inside:avoid"} {
+	for _, open := range []string{
+		`<div style="display:flex"><div style="flex:1">`,
+		`<div style="display:flex"><div style="flex:1;break-inside:avoid">`,
+		`<div style="height:60pt"><div style="padding:0 1px">`,
+		`<div style="display:flex;flex-direction:column;height:60pt"><div>`,
+		`<div style="display:flex;height:60pt"><div>`,
+		`<div style="display:grid;height:60pt"><div style="padding:0 1px">`,
+	} {
 		const depth = 40
 		lines := descLines("", 60)
-		src := pageBreakDoc(300, strings.Repeat(`<div style="display:flex"><div style="`+style+`">`, depth)+divs(lines)+strings.Repeat(`</div></div>`, depth))
+		src := pageBreakDoc(300, strings.Repeat(open, depth)+divs(lines)+strings.Repeat(`</div></div>`, depth))
 		requirePrintedOnce(t, renderInTime(t, src), lines...)
 	}
 }

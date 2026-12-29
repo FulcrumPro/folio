@@ -317,7 +317,7 @@ func (ie *ImageElement) MaxWidth() float64 {
 func (ie *ImageElement) PlanLayout(area LayoutArea) LayoutPlan {
 	w, h := ie.resolveSize(area.Width)
 
-	if h > area.Height && area.Height > 0 {
+	if area.tooShortFor(h) {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 

@@ -186,7 +186,9 @@ func (r *Renderer) renderWithPlans() []PageResult {
 			area.Height += space
 			plan = elem.PlanLayout(area)
 		}
-		if plan.Status == LayoutNothing && atPageTop {
+		// With only elements of no height above it, elem has the whole page.
+		firstOnPage := atPageTop || curY == 0
+		if plan.Status == LayoutNothing && firstOnPage {
 			area.Force = true
 			if forced := elem.PlanLayout(area); forced.Status != LayoutNothing {
 				plan = forced
@@ -215,12 +217,6 @@ func (r *Renderer) renderWithPlans() []PageResult {
 
 		switch plan.Status {
 		case LayoutFull:
-			if !atPageTop && !isFloat && explicitHeightOverflows(elem, plan, remainingHeight) {
-				startNewPage()
-				floats = nil
-				queue = append([]Element{elem}, queue...)
-				continue
-			}
 			if atPageTop {
 				stripLeadingOffset(&plan)
 			}
@@ -233,8 +229,7 @@ func (r *Renderer) renderWithPlans() []PageResult {
 			if !isFloat {
 				consumeFloatHeight(plan.Consumed)
 			}
-			// An element of no height leaves the next one first on the page.
-			atPageTop = atPageTop && !isFloat && plan.Consumed == 0
+			atPageTop = false
 
 		case LayoutPartial:
 			if atPageTop {
@@ -252,7 +247,7 @@ func (r *Renderer) renderWithPlans() []PageResult {
 			}
 
 		case LayoutNothing:
-			if !atPageTop {
+			if !firstOnPage {
 				startNewPage()
 				floats = nil
 				queue = append([]Element{elem}, queue...)

@@ -610,7 +610,6 @@ func (l *List) planAt(area LayoutArea, baseIndent float64) LayoutPlan {
 			Width: area.Width, Height: area.Height - curY,
 			Force: area.Force && curY == 0, Fragment: area.Fragment,
 		}, totalIndent)
-		subPlan = finishUnlimited(subPlan, area.Height-curY)
 		if subPlan.Status == LayoutNothing && curY == 0 {
 			return subPlan, false
 		}

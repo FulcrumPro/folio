@@ -222,7 +222,7 @@ func (c *Columns) PlanLayout(area LayoutArea) LayoutPlan {
 		}
 	}
 
-	if totalH > area.Height && area.Height > 0 {
+	if area.tooShortFor(totalH) {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 

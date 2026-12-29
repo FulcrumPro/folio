@@ -103,7 +103,7 @@ func (se *SVGElement) resolveSize(maxWidth float64) (float64, float64) {
 func (se *SVGElement) PlanLayout(area LayoutArea) LayoutPlan {
 	w, h := se.resolveSize(area.Width)
 
-	if h > area.Height && area.Height > 0 {
+	if area.tooShortFor(h) {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 

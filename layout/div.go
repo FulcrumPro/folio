@@ -638,8 +638,14 @@ func (d *Div) HasAutoWidth() bool {
 // PlanLayout implements Element. A Div splits its children across pages.
 func (d *Div) PlanLayout(area LayoutArea) LayoutPlan {
 	plan := d.planBox(area)
-	if area.Fragment && !area.Force && splitsKeptTogether(d, plan) {
+	if area.Fragment && !area.Force && refusesFoot(d, plan, area.Height) {
 		return LayoutPlan{Status: LayoutNothing}
+	}
+	if d.heightUnit != nil && outgrowsPage(area, plan) {
+		auto := *d
+		auto.heightUnit = nil
+		area.Fragment = true
+		return auto.planBox(area)
 	}
 	return plan
 }
@@ -756,15 +762,19 @@ func (d *Div) planBox(area LayoutArea) LayoutPlan {
 		left, right := floats.intrusion(curY)
 		// The first child of a box that is first on its page is first on
 		// the page too.
-		force := area.Force && len(fittedBlocks) == 0
-		plan := elem.PlanLayout(LayoutArea{Width: max(innerWidth-left-right, 0), Height: remaining, Force: force, Fragment: fragment})
+		force := area.Force && len(fittedBlocks) == 0 && d.heightUnit == nil
+		plan := planItem(elem, LayoutArea{Width: max(innerWidth-left-right, 0), Height: remaining, Force: force, Fragment: fragment})
 		if (left > 0 || right > 0) && planWidth(plan) > innerWidth-left-right+0.01 {
 			// A box too wide for the space beside the floats (an explicit
 			// width) keeps its own place, as before floats narrowed siblings.
 			left = 0
-			plan = elem.PlanLayout(LayoutArea{Width: innerWidth, Height: remaining, Force: force, Fragment: fragment})
+			plan = planItem(elem, LayoutArea{Width: innerWidth, Height: remaining, Force: force, Fragment: fragment})
 		}
-		plan = finishUnlimited(plan, remaining)
+		if d.heightUnit != nil && plan.Status != LayoutFull {
+			// Content that does not fit the box is drawn past its edge, as in a
+			// browser.
+			plan = elem.PlanLayout(LayoutArea{Width: max(innerWidth-left-right, 0), Height: 1e9})
+		}
 		// A child box with an explicit height that does not fit moves to the next
 		// page with the children after it, as the renderer moves such a
 		// box at the top level. Inside a box of explicit height the room is
@@ -862,7 +872,7 @@ func (d *Div) planBox(area LayoutArea) LayoutPlan {
 
 	containerBlock := PlacedBlock{
 		X: xPos, Y: d.spaceBefore + d.relOffsetY, Width: effectiveWidth, Height: totalH,
-		Tag: d.resolveTag(),
+		Tag: d.resolveTag(), clips: d.overflow == "hidden",
 		Draw: func(ctx DrawContext, absX, absTopY float64) {
 			bottomY := absTopY - capturedTotalH
 			hasR := capturedDiv.hasRadius()

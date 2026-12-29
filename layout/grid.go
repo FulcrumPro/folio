@@ -3,6 +3,8 @@
 
 package layout
 
+import "math"
+
 // GridTrackType identifies the unit of a grid track size.
 type GridTrackType int
 
@@ -256,8 +258,14 @@ func (g *Grid) MaxWidth() float64 {
 // PlanLayout implements Element.
 func (g *Grid) PlanLayout(area LayoutArea) LayoutPlan {
 	plan := g.planGrid(area)
-	if area.Fragment && !area.Force && splitsKeptTogether(g, plan) {
+	if area.Fragment && !area.Force && refusesFoot(g, plan, area.Height) {
 		return LayoutPlan{Status: LayoutNothing}
+	}
+	if g.heightUnit != nil && outgrowsPage(area, plan) {
+		auto := *g
+		auto.heightUnit = nil
+		area.Fragment = true
+		return auto.planGrid(area)
 	}
 	return plan
 }
@@ -510,7 +518,13 @@ func (g *Grid) planGrid(area LayoutArea) LayoutPlan {
 		totalH = boxHeightAtFoot(totalH, g.padding.Bottom, maxContentH)
 		consumed = g.spaceBefore + totalH + g.spaceAfter
 	}
-	if totalH > maxContentH+0.01 {
+	overflows := totalH > maxContentH+0.01
+	if area.Fragment && g.heightUnit == nil {
+		for r := range numRows {
+			overflows = overflows || rowBottom(r, cells, cellPlans, rowY, rowHeights) > maxContentH+0.01
+		}
+	}
+	if overflows {
 		return g.buildOverflowResult(cells, cellPlans, colX, colWidths, rowY, rowHeights, numRows, numCols, area, maxContentH)
 	}
 
@@ -525,7 +539,11 @@ func (g *Grid) planGrid(area LayoutArea) LayoutPlan {
 	}
 
 	// Step 5: Position all cell blocks with alignment.
-	allChildren := g.positionCells(cells, cellPlans, colX, colWidths, rowY, rowHeights)
+	foot := math.Inf(1)
+	if area.Fragment && g.heightUnit == nil {
+		foot = maxContentH
+	}
+	allChildren := g.positionCells(cells, cellPlans, colX, colWidths, rowY, rowHeights, foot)
 
 	containerBlock := g.makeContainerBlock(allChildren, totalH, area.Width, false)
 
@@ -533,7 +551,7 @@ func (g *Grid) planGrid(area LayoutArea) LayoutPlan {
 }
 
 // positionCells places all cell blocks with item-level alignment.
-func (g *Grid) positionCells(cells []cssGridCell, cellPlans []LayoutPlan, colX, colWidths []float64, rowY, rowHeights []float64) []PlacedBlock {
+func (g *Grid) positionCells(cells []cssGridCell, cellPlans []LayoutPlan, colX, colWidths []float64, rowY, rowHeights []float64, foot float64) []PlacedBlock {
 	var allChildren []PlacedBlock
 	for i, cell := range cells {
 		plan := cellPlans[i]
@@ -551,7 +569,7 @@ func (g *Grid) positionCells(cells []cssGridCell, cellPlans []LayoutPlan, colX, 
 		// justify-items: horizontal alignment within cell.
 		xOffset := g.computeItemAlignOffset(g.justifyItems, cellW, itemW)
 		// align-items: vertical alignment within cell.
-		yOffset := g.computeItemAlignOffset(g.alignItems, cellH, itemH)
+		yOffset := offsetInRoom(g.computeItemAlignOffset(g.alignItems, cellH, itemH), plan, foot-y)
 
 		for _, block := range plan.Blocks {
 			b := block
@@ -573,9 +591,10 @@ func (g *Grid) stretchedCellPlan(cell cssGridCell, plan LayoutPlan, h float64, c
 		return plan
 	}
 	layoutWidth := g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths))
-	hs := g.children[cell.childIdx].(HeightSettable)
-	hs.ForceHeight(Pt(h))
-	stretched := g.children[cell.childIdx].PlanLayout(LayoutArea{Width: layoutWidth, Height: h})
+	elem := g.children[cell.childIdx]
+	hs := elem.(HeightSettable)
+	hs.ForceHeight(Pt(boxHeightIn(elem, h)))
+	stretched := elem.PlanLayout(LayoutArea{Width: layoutWidth, Height: h})
 	hs.ClearHeightUnit()
 	if plan.Status == LayoutFull && stretched.Status != LayoutFull {
 		return plan // the stretched box would drop content
@@ -786,6 +805,31 @@ func (g *Grid) applyAlignContent(rowY, rowHeights []float64, numRows int, innerH
 	}
 }
 
+// rowBottom returns how far down row r reaches, with what the boxes of set height
+// in its cells draw past their edge.
+func rowBottom(r int, cells []cssGridCell, cellPlans []LayoutPlan, rowY, rowHeights []float64) float64 {
+	bottom := rowY[r] + rowHeights[r]
+	for i, cell := range cells {
+		if cell.rowEnd == r+1 {
+			bottom = max(bottom, rowY[cell.rowStart]+contentBottom(cellPlans[i].Blocks))
+		}
+	}
+	return bottom
+}
+
+// lastRowBeforeSpan returns the last row up to last that no cell crosses.
+func lastRowBeforeSpan(cells []cssGridCell, last int) int {
+	for again := true; again; {
+		again = false
+		for _, cell := range cells {
+			if cell.rowStart <= last && cell.rowEnd-1 > last {
+				last, again = cell.rowStart-1, true
+			}
+		}
+	}
+	return last
+}
+
 // buildOverflowResult handles page-break support by splitting at row boundaries.
 func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 	colX, colWidths []float64, rowY, rowHeights []float64,
@@ -794,11 +838,21 @@ func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 	// Find the last row that fits completely within maxContentH.
 	lastFitRow := -1
 	for r := 0; r < numRows; r++ {
-		rowBottom := rowY[r] + rowHeights[r]
-		if rowBottom <= maxContentH+0.01 {
+		if rowBottom(r, cells, cellPlans, rowY, rowHeights) <= maxContentH+0.01 {
 			lastFitRow = r
 		} else {
 			break
+		}
+	}
+
+	// The rows of a cell that spans several stay together, unless the grid is
+	// first on its page and no page holds them.
+	if whole := lastRowBeforeSpan(cells, lastFitRow); whole >= 0 || !area.Force {
+		if whole < lastFitRow {
+			lastFitRow = whole
+			if lastFitRow < 0 {
+				return LayoutPlan{Status: LayoutNothing}
+			}
 		}
 	}
 
@@ -825,8 +879,8 @@ func (g *Grid) buildOverflowResult(cells []cssGridCell, cellPlans []LayoutPlan,
 	// Collect blocks for fitted rows only.
 	var fittedChildren []PlacedBlock
 	for i, cell := range cells {
-		if cell.rowEnd-1 > lastFitRow {
-			continue // This cell extends beyond the fitted rows.
+		if cell.rowStart > lastFitRow {
+			continue
 		}
 		plan := cellPlans[i]
 		x := colX[cell.colStart]
@@ -963,9 +1017,7 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 			if elem := g.children[cell.childIdx]; len(rest) > 0 && g.stretches(cell) && hasBox(elem) {
 				// The cell's box goes on with the row, so it is open here.
 				g.children[cell.childIdx] = openBelow(elem)
-				if redrawn := g.children[cell.childIdx].PlanLayout(LayoutArea{Width: g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths)), Height: max(room, plan.Consumed), Fragment: true}); redrawn.Status == LayoutFull {
-					plan = redrawn
-				}
+				plan = g.children[cell.childIdx].PlanLayout(LayoutArea{Width: g.cellLayoutWidth(cell, g.cellWidth(cell, colWidths)), Height: max(room, plan.Consumed), Fragment: true})
 				plan = g.stretchedCellPlan(cell, plan, partH, colWidths)
 				g.children[cell.childIdx] = elem
 				break
@@ -996,7 +1048,7 @@ func (g *Grid) splitRow(r int, cells []cssGridCell, cellPlans []LayoutPlan,
 			}
 		}
 	}
-	containerBlock := g.makeContainerBlock(g.positionCells(placedCells, placedPlans, colX, colWidths, rowY, heights), totalH, area.Width, len(overflowGrid.children) > 0)
+	containerBlock := g.makeContainerBlock(g.positionCells(placedCells, placedPlans, colX, colWidths, rowY, heights, maxContentH), totalH, area.Width, len(overflowGrid.children) > 0)
 	if len(overflowGrid.children) == 0 {
 		return LayoutPlan{Status: LayoutFull, Consumed: consumed, Blocks: []PlacedBlock{containerBlock}}, true
 	}

@@ -263,7 +263,7 @@ func (tl *TabbedLine) PlanLayout(area LayoutArea) LayoutPlan {
 	lineHeight := tl.fontSize * tl.leading
 	words, totalWidth := tl.computeWords(measurer)
 
-	if lineHeight > area.Height && area.Height > 0 {
+	if area.tooShortFor(lineHeight) {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 

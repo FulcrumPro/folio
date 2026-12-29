@@ -362,16 +362,24 @@ func (f *Flex) PlanLayout(area LayoutArea) LayoutPlan {
 	if len(f.items) == 0 {
 		return LayoutPlan{Status: LayoutFull, Consumed: f.spaceBefore + f.padding.Top + f.padding.Bottom + f.spaceAfter}
 	}
-	plan := LayoutPlan{}
-	if f.direction == FlexColumn {
-		plan = f.planColumn(area)
-	} else {
-		plan = f.planRow(area)
-	}
-	if area.Fragment && !area.Force && splitsKeptTogether(f, plan) {
+	plan := f.planBox(area)
+	if area.Fragment && !area.Force && refusesFoot(f, plan, area.Height) {
 		return LayoutPlan{Status: LayoutNothing}
 	}
 	return plan
+}
+
+func (f *Flex) planBox(area LayoutArea) LayoutPlan {
+	if f.direction == FlexColumn {
+		return f.planColumn(area)
+	}
+	return f.planRow(area)
+}
+
+// hasHeight reports whether the flex has a height of its own in area: one that
+// is set, or that of the box it fills. Unlimited room is not a height to fill.
+func (f *Flex) hasHeight(area LayoutArea) bool {
+	return f.heightUnit != nil || f.hasDefiniteCrossSize && area.Height < unlimitedRoom
 }
 
 // innerRoom returns the room for the flex's content in area. Where the flex
@@ -425,10 +433,25 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 		firstLinePlans = itemPlans
 	}
 
+	if area.Fragment && area.Force && len(lines) > 1 && f.heightUnit == nil {
+		if plan, _, ok := f.planRowFragment(area, lines[0], innerWidth, innerHeight); ok && plan.Status == LayoutPartial {
+			// The first line is taller than a page: it splits, and the lines
+			// after it follow its rest.
+			rest := f.overflowWithItems([]*FlexItem{
+				{element: unboxed(plan.Overflow.(*Flex))},
+				{element: unboxed(f.overflowFrom(1, lines))},
+			})
+			rest.direction, rest.wrap = FlexColumn, FlexNoWrap
+			rest.justify, rest.alignItems = JustifyFlexStart, CrossAlignStretch
+			plan.Overflow = rest
+			return plan
+		}
+	}
+
 	// Determine definite cross-size (when container has explicit height or
 	// is constrained by a parent wrapper with explicit height).
 	definiteCrossSize := 0.0
-	if f.heightUnit != nil || f.hasDefiniteCrossSize {
+	if f.hasHeight(area) {
 		definiteCrossSize = innerHeight
 	}
 
@@ -455,7 +478,7 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 		// First pass: lay out each item to determine content height.
 		itemPlans := make([]LayoutPlan, len(line.items))
 		lineHeight := 0.0
-		force := area.Force && fittedLineCount == 0
+		force := area.Force && fittedLineCount == 0 && f.heightUnit == nil
 		itemDidNotFit := false
 		for j, item := range line.items {
 			var plan LayoutPlan
@@ -464,7 +487,14 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 			} else {
 				plan = planItem(item.element, LayoutArea{Width: resolvedWidths[j], Height: remainingCross, Force: force, Fragment: area.Fragment && f.heightUnit == nil})
 			}
-			if plan.Status != LayoutFull {
+			if plan.Status != LayoutFull && f.heightUnit != nil {
+				// The flex keeps its own height, and an item taller than it
+				// is drawn past its edge, as in a browser.
+				plan = planItem(item.element, LayoutArea{Width: resolvedWidths[j], Height: 1e9})
+			}
+			// Where the parts of an item are not continued, the stretch pass
+			// below can still place an item that fits only in part.
+			if plan.Status == LayoutNothing || plan.Status == LayoutPartial && area.Fragment {
 				itemDidNotFit = true
 			}
 			itemPlans[j] = plan
@@ -472,18 +502,6 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 				lineHeight = plan.Consumed
 			}
 		}
-		// A line does not split here, so it moves to the next page whole when
-		// an item of it does not fit, and the flex moves when it is the first
-		// line. A flex that is already first on its page and still does not fit
-		// is drawn whole by the renderer, at unlimited height.
-		if itemDidNotFit {
-			if fittedLineCount == 0 {
-				return LayoutPlan{Status: LayoutNothing}
-			}
-			allFit = false
-			break
-		}
-
 		// Cross-axis stretch (W3C Flexbox §9.4):
 		// The line cross-size is the tallest item. With a definite container
 		// height (single-line), it may be the container's inner height instead.
@@ -498,11 +516,28 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 
 		// Second pass: re-layout stretch items to match line cross-size.
 		for j, item := range line.items {
+			if itemPlans[j].Status == LayoutNothing {
+				break
+			}
 			itemPlans[j] = f.stretchedItemPlan(item, resolvedWidths[j], lineCrossSize, itemPlans[j])
+			if itemPlans[j].Status != LayoutFull {
+				itemDidNotFit = true
+			}
+		}
+		// A line does not split here, so it moves to the next page whole when
+		// an item of it does not fit, and the flex moves when it is the first
+		// line. A flex that is already first on its page and still does not fit
+		// is drawn whole by the renderer, at unlimited height.
+		if itemDidNotFit {
+			if fittedLineCount == 0 {
+				return LayoutPlan{Status: LayoutNothing}
+			}
+			allFit = false
+			break
 		}
 
 		// Check if this line fits.
-		if curY-f.padding.Top+lineCrossSize > innerHeight+0.01 && fittedLineCount > 0 {
+		if curY-f.padding.Top+lineCrossSize > innerHeight+0.01 && fittedLineCount > 0 && f.heightUnit == nil {
 			allFit = false
 			break
 		}
@@ -515,6 +550,9 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 
 		for j, item := range line.items {
 			yOffset := f.computeAlignOffset(item, lineCrossSize, itemPlans[j].Consumed)
+			if area.Fragment && f.heightUnit == nil {
+				yOffset = offsetInRoom(yOffset, itemPlans[j], remainingCross)
+			}
 			for _, block := range itemPlans[j].Blocks {
 				b := block
 				b.X += f.padding.Left + xOffsets[j] + item.marginLeft
@@ -560,6 +598,14 @@ func (f *Flex) planRow(area LayoutArea) LayoutPlan {
 	return LayoutPlan{Status: LayoutPartial, Consumed: consumed - f.spaceAfter, Blocks: []PlacedBlock{containerBlock}, Overflow: f.overflowFrom(fittedLineCount, lines)}
 }
 
+// unboxed returns f without the space, padding, borders and background of its
+// box, to go on inside a box that has them.
+func unboxed(f *Flex) *Flex {
+	f.padding, f.borders, f.background = Padding{}, CellBorders{}, nil
+	f.spaceAfter, f.openTop = 0, false
+	return f
+}
+
 // planRowFragment lays out a one-line row flex whose caller continues it on
 // the next page (LayoutArea.Fragment). Each item places what fits in the room
 // left, and the overflow flex holds the rest of each item at the width and
@@ -603,13 +649,12 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 			if f.stretches(item) && hasBox(item.element) {
 				open := *item
 				open.element = openBelow(item.element)
-				if redrawn := open.element.PlanLayout(LayoutArea{Width: widths[j], Height: max(innerHeight, plan.Consumed), Fragment: true}); redrawn.Status == LayoutFull {
-					item, plan = &open, redrawn
-				}
+				item = &open
+				plan = item.element.PlanLayout(LayoutArea{Width: widths[j], Height: max(innerHeight, plan.Consumed), Fragment: true})
 			}
 			plan = f.stretchedItemPlan(item, widths[j], lineH, plan)
 		}
-		yOffset := f.computeAlignOffset(item, lineH, plan.Consumed)
+		yOffset := offsetInRoom(f.computeAlignOffset(item, lineH, plan.Consumed), plan, innerHeight)
 		for _, block := range plan.Blocks {
 			b := block
 			b.X += f.padding.Left + xOffsets[j] + item.marginLeft
@@ -639,11 +684,15 @@ func (f *Flex) planRowFragment(area LayoutArea, line flexLine, innerWidth, inner
 			marginRight:    item.marginRight,
 		}
 	}
+	// The widths are resolved, so the line must not wrap again on a rounding
+	// error in their sum.
+	overflow := f.overflowWithItems(items)
+	overflow.wrap = FlexNoWrap
 	return LayoutPlan{
 		Status:   LayoutPartial,
 		Consumed: consumed,
 		Blocks:   []PlacedBlock{f.makeContainerBlock(children, totalH, area.Width, true)},
-		Overflow: f.overflowWithItems(items),
+		Overflow: overflow,
 	}, nil, true
 }
 
@@ -656,7 +705,7 @@ func (f *Flex) stretchedItemPlan(item *FlexItem, width, crossSize float64, plan 
 	// Force the cross-size as an absolute height, re-layout, then clear so
 	// the element reverts to content-based sizing.
 	hs := item.element.(HeightSettable)
-	hs.ForceHeight(Pt(crossSize))
+	hs.ForceHeight(Pt(boxHeightIn(item.element, crossSize)))
 	stretched := item.element.PlanLayout(LayoutArea{Width: width, Height: crossSize})
 	hs.ClearHeightUnit()
 	if plan.Status == LayoutFull && stretched.Status != LayoutFull {
@@ -1252,17 +1301,19 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 	var results []colItemResult
 	curY := f.padding.Top
 	remaining := innerHeight
-	// A definite-height column that clips its overflow and fits the area lays
-	// out all of its items: content taller than the box is drawn past its
-	// edge and clipped, as in a browser, instead of being pushed to the next
-	// page. spill lifts only the fit checks; remaining stays the box's real
+	// A definite-height column that fits the area lays out all of its items:
+	// content taller than the box is drawn past its edge, as in a
+	// browser, instead of being pushed to the next page. spill lifts only the fit checks; remaining stays the box's real
 	// free space, so flex-grow still shares out only what is left.
 	spill := 0.0
-	if f.clipsOverflow && f.heightUnit != nil && f.heightUnit.Resolve(area.Height) <= area.Height {
+	if f.heightUnit != nil && f.heightUnit.Resolve(area.Height) <= area.Height {
 		spill = 1e9
 	}
 	// As in a Div, the room in a column of explicit height is its own.
 	fragment := area.Fragment && f.heightUnit == nil
+	// Only a column of a set height has free space to share out: an auto
+	// height column is as tall as its items, whatever room the page has.
+	definite := f.hasHeight(area)
 	columnRoom := math.Inf(1)
 	if fragment {
 		columnRoom = f.padding.Top + innerHeight
@@ -1289,7 +1340,7 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 		}
 
 		// margin-top: auto — absorb all remaining space before this item.
-		if item.marginTopAuto && remaining > 0 {
+		if item.marginTopAuto && definite && remaining > 0 {
 			neededBelow := 0.0
 			for j := i; j < len(f.items); j++ {
 				if j > i {
@@ -1310,7 +1361,7 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 		align := f.columnItemAlign(item)
 		itemWidth := f.columnItemWidth(item, innerWidth)
 
-		plan := item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: remaining, Force: area.Force && fittedCount == 0, Fragment: fragment})
+		plan := planItem(item.element, LayoutArea{Width: itemWidth, Height: remaining, Force: area.Force && fittedCount == 0 && spill == 0, Fragment: fragment})
 		if spill > 0 && plan.Status != LayoutFull {
 			plan = item.element.PlanLayout(LayoutArea{Width: itemWidth, Height: max(remaining, 0) + spill})
 		}
@@ -1381,8 +1432,7 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 	// stretched us to a specific cross-size — when that happens, our
 	// main-axis (vertical) size IS definite from CSS's perspective,
 	// even though we don't have heightUnit set ourselves.
-	canGrow := f.heightUnit != nil || f.hasDefiniteCrossSize
-	if canGrow && remaining > 0.01 {
+	if definite && remaining > 0.01 {
 		totalGrow := 0.0
 		for _, item := range f.items {
 			totalGrow += item.grow
@@ -1438,7 +1488,7 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 		}
 
 		// Recalculate margin-top:auto with final sizes.
-		if item.marginTopAuto {
+		if item.marginTopAuto && definite {
 			neededBelow := 0.0
 			for j := i; j < len(results); j++ {
 				if j > i {
@@ -1467,12 +1517,17 @@ func (f *Flex) planColumn(area LayoutArea) LayoutPlan {
 	}
 
 	// Apply justify-content for column direction.
-	if f.justify != JustifyFlexStart && len(itemRanges) > 0 {
+	if f.justify != JustifyFlexStart && definite && len(itemRanges) > 0 {
 		heights := make([]float64, len(itemRanges))
 		for i, r := range itemRanges {
 			heights[i] = r.consumed
 		}
-		offsets := f.computeColumnJustifyOffsets(heights, innerHeight)
+		room := innerHeight
+		if !f.clipsOverflow {
+			// Items taller than the column start at its top.
+			room = max(room, curY-f.padding.Top)
+		}
+		offsets := f.computeColumnJustifyOffsets(heights, room)
 		for i, r := range itemRanges {
 			yDelta := f.padding.Top + offsets[i] - r.baseY
 			for j := r.startIdx; j < r.endIdx; j++ {

@@ -27,17 +27,67 @@ type LayoutArea struct {
 	Fragment bool
 }
 
+// tooShortFor reports whether an element of height h that cannot split does not
+// fit area. An element in a box with no room left (Height 0) is drawn over the
+// edge of the box, but under Fragment it moves to the next page.
+func (area LayoutArea) tooShortFor(h float64) bool {
+	return h > area.Height && (area.Height > 0 || area.Fragment)
+}
+
 // explicitHeightOverflows reports whether elem is a box with its own CSS
-// height, laid out in full by plan, that is drawn below the room left on the
-// page. Such a box keeps its height wherever it goes, so it moves to the next
-// page rather than being drawn past the page foot with the blocks after it
-// pushed off the page.
+// height whose bottom edge, laid out by plan, is below the room left in the box
+// around it. Such a box keeps its height wherever it goes.
 func explicitHeightOverflows(elem Element, plan LayoutPlan, room float64) bool {
-	hs, ok := elem.(HeightSettable)
-	if !ok || !hs.HasExplicitHeight() || plan.Status != LayoutFull {
+	return hasExplicitHeight(elem) && plan.Status == LayoutFull && blocksBottom(plan.Blocks) > room+0.01
+}
+
+// refusesFoot reports whether elem, laid out by plan in the room left on a page,
+// moves to the next page instead: a break-inside: avoid box that would split, or
+// a box of its own CSS height that would cross the page foot, or whose content,
+// drawn past its edge, would.
+func refusesFoot(elem Element, plan LayoutPlan, room float64) bool {
+	return splitsKeptTogether(elem, plan) || hasExplicitHeight(elem) && contentBottom(plan.Blocks) > room+0.01
+}
+
+// outgrowsPage reports whether the content of a box of its own height, laid out
+// by plan first on its page, reaches past the page foot. No page has room for
+// it, so the box is laid out as one with no height, which goes on on the next
+// page.
+func outgrowsPage(area LayoutArea, plan LayoutPlan) bool {
+	if !area.Force {
 		return false
 	}
-	return blocksBottom(plan.Blocks) > room+0.01
+	for _, b := range plan.Blocks {
+		if !b.clips && b.Y+contentBottom(b.Children) > area.Height+0.01 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExplicitHeight(elem Element) bool {
+	hs, ok := elem.(HeightSettable)
+	return ok && hs.HasExplicitHeight()
+}
+
+// offsetInRoom returns the offset that aligns an item laid out by plan in its
+// row, cut so that the item does not cross the page foot, room below the row's
+// top.
+func offsetInRoom(offset float64, plan LayoutPlan, room float64) float64 {
+	return min(offset, max(room-contentBottom(plan.Blocks), 0))
+}
+
+// contentBottom returns how far down blocks and the blocks in them are drawn.
+func contentBottom(blocks []PlacedBlock) float64 {
+	bottom := 0.0
+	for _, b := range blocks {
+		inner := 0.0
+		if !b.clips {
+			inner = contentBottom(b.Children)
+		}
+		bottom = max(bottom, b.Y+max(b.Height, inner))
+	}
+	return bottom
 }
 
 // leadingSpace returns the space above elem's box, which is dropped when elem
@@ -68,8 +118,16 @@ func trailingSpace(elem Element) float64 {
 		return e.spaceAfter
 	case *Paragraph:
 		return e.spaceAfter
+	case *LineSeparator:
+		return e.spaceAfter
 	}
 	return 0
+}
+
+// boxHeightIn returns the height that elem's box has when elem, with the space
+// above and below it, fills height h.
+func boxHeightIn(elem Element, h float64) float64 {
+	return max(h-leadingSpace(elem)-trailingSpace(elem), 0)
 }
 
 // boxHeightAtFoot returns the height of a box in room, the space from its top
@@ -104,28 +162,20 @@ func overflowsRoom(elem Element, plan LayoutPlan, room float64) bool {
 	return h > room+0.01
 }
 
-// finishUnlimited returns the plan of an element laid out at height room. An
-// element that is measured, or drawn past the page foot, has unlimited room: 1e9
-// less the space that the boxes around it take. What it leaves over there, such
-// as the content of a fixed-height box that is too short for it, has no page to
-// go to, so the element is finished and does not stop the content after it.
-func finishUnlimited(plan LayoutPlan, room float64) LayoutPlan {
-	if room > 1e8 && plan.Status != LayoutFull {
-		plan.Status, plan.Overflow = LayoutFull, nil
-	}
-	return plan
-}
+// unlimitedRoom is the least room of an element that is measured, or drawn past
+// the page foot: it is laid out at height 1e9, less the space that the boxes
+// around it take.
+const unlimitedRoom = 1e8
 
-// planItem plans an item of a row in area. When area is first on its page
+// planItem plans a part of a box in area. When area is first on its page
 // (Force) and the item does not fit, no page has more room, so the item is laid
-// out whole, past the page foot.
+// out whole, past the page foot, and what comes after it goes on.
 func planItem(elem Element, area LayoutArea) LayoutPlan {
 	plan := elem.PlanLayout(area)
 	if area.Force && plan.Status == LayoutNothing {
-		area = LayoutArea{Width: area.Width, Height: 1e9}
-		plan = elem.PlanLayout(area)
+		plan = elem.PlanLayout(LayoutArea{Width: area.Width, Height: 1e9})
 	}
-	return finishUnlimited(plan, area.Height)
+	return plan
 }
 
 // movesRow reports whether a grid cell that cannot start in the room left on a
@@ -291,6 +341,9 @@ type PlacedBlock struct {
 
 	// floatInfo carries float positioning data (nil if not a float).
 	floatInfo *floatBlockInfo
+
+	// clips marks a block that clips its children to its box.
+	clips bool
 }
 
 // DrawContext provides the rendering target for PlacedBlock.Draw closures.
